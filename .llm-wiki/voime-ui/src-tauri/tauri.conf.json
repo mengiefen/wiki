@@ -10,14 +10,13 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "pill",
         "title": "",
         "width": 120,
         "height": 22,
-        "minWidth": 120,
-        "minHeight": 22,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
@@ -25,6 +24,20 @@
         "shadow": true,
         "center": true,
         "skipTaskbar": true
+      },
+      {
+        "label": "settings",
+        "title": "voime",
+        "width": 760,
+        "height": 560,
+        "minWidth": 640,
+        "minHeight": 480,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "resizable": true,
+        "visible": false,
+        "center": true
       }
     ],
     "security": {
