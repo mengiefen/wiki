@@ -1,0 +1,46 @@
+[package]
+name = "voime-llm"
+version = "0.1.0"
+edition = "2021"
+description = "Local LLM provider for VoiMe — Ollama and llama.cpp via OpenAI-compatible REST API"
+
+[lib]
+name = "voime_llm"
+path = "src/lib.rs"
+
+[dependencies]
+# OpenAI-compatible REST client — works with Ollama and llama.cpp unchanged.
+# Ollama:    base_url = "http://localhost:11434/v1", api_key = "ollama"
+# llama.cpp: base_url = "http://localhost:8080/v1",  api_key = "no-key"
+async-openai = { version = "0.34", features = ["chat-completion"] }
+
+# reqwest is re-exported by async-openai; declare it directly so we can
+# set per-client timeouts without depending on internal crate structure.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+# Async runtime
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
+
+# Async trait objects
+async-trait = "0.1"
+
+# Stream combinators + BoxStream for streaming completions
+futures = "0.3"
+
+# Error handling
+anyhow = "1"
+thiserror = "2"
+
+# Serialization — ProviderConfig can round-trip through TOML/JSON/env
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# XDG config dir for from_default_locations
+dirs = "6"
+
+[dev-dependencies]
+# HTTP mock server for testing LlmClient without a live Ollama instance
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
+serde_json = "1"
+tempfile = "3"

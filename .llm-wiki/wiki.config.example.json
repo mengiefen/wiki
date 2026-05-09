@@ -1,0 +1,17 @@
+{
+  "$schema": "./wiki.config.schema.json",
+  "flush": {
+    "onSessionEnd": true,
+    "watermarkToolCount": null
+  },
+  "linker": {
+    "strategies": ["alias", "co-occurrence"]
+  },
+  "confirm": {
+    "modelStrategy": "fixed",
+    "model": "gpt-4.1"
+  },
+  "diagnostics": {
+    "sink": "stderr"
+  }
+}

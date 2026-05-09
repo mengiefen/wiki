@@ -1,0 +1,63 @@
+{
+  "entryPoints": [
+    "src/cli/ui.ts",
+    "src/cli/main.ts",
+    "src/lib/config.ts",
+    "src/lib/treasure-root.ts",
+    "src/lib/multi-index.ts",
+    "src/lib/knowledge-index.ts",
+    "src/lib/wiki-root.ts",
+    "src/lib/provenance.ts",
+    "src/lint/knowledge-lint.ts",
+    "src/lint/hot-tier.ts",
+    "src/lint/citations.ts",
+    "src/scripts/wiki-init.ts",
+    "src/scripts/query.ts",
+    "src/scripts/flush.ts",
+    "src/scripts/compile.ts",
+    "src/scripts/learn.ts",
+    "src/scripts/ingest.ts",
+    "src/scripts/lint.ts",
+    "src/reports/spate.ts",
+    "src/capture/pipeline.ts",
+    "src/capture/buffer.ts",
+    "src/capture/aha-detect.ts",
+    "src/capture/classify.ts",
+    "src/compile/linker.ts",
+    "src/compile/promoter.ts",
+    "src/wrapper.ts"
+  ],
+  "entryPointStrategy": "resolve",
+  "out": "docs/api",
+  "plugin": ["typedoc-plugin-markdown"],
+  "readme": "none",
+  "name": "copilot-memory-wiki",
+  "includeVersion": true,
+  "categorizeByGroup": true,
+  "sort": ["source-order"],
+  "excludeInternal": true,
+  "excludePrivate": true,
+  "excludeProtected": true,
+  "suppressCommentWarningsInDeclarationFiles": true,
+  "disableSources": true,
+  "githubPages": false,
+  "navigationLinks": {
+    "User Guide": "../USER_GUIDE.md",
+    "Architecture": "../ARCHITECTURE.md",
+    "CLI Reference": "../CLI.md",
+    "Config Reference": "../CONFIG.md"
+  },
+  "tsconfig": "tsconfig.json",
+  "externalSymbolLinkMappings": {
+    "copilot-memory-wiki": {
+      "runHeadlessPrompt": "#"
+    },
+    "ora": {
+      "Ora": "https://github.com/sindresorhus/ora#api"
+    },
+    "@github/copilot-sdk": {
+      "SessionConfig": "https://docs.github.com/en/copilot",
+      "approveAll":    "https://docs.github.com/en/copilot"
+    }
+  }
+}

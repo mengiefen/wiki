@@ -1,0 +1,6 @@
+{
+  "base_url": "http://127.0.0.1:8080/v1",
+  "model": "unsloth/gemma-4-E2B-it-GGUF:Q4_K_M",
+  "api_key": "no-key",
+  "timeout_secs": 30
+}

@@ -1,0 +1,11 @@
+{
+  "newLinkFormat": "shortest",
+  "useMarkdownLinks": false,
+  "attachmentFolderPath": "attachments",
+  "alwaysUpdateLinks": true,
+  "showFrontmatter": true,
+  "promptDelete": false,
+  "showLineNumber": true,
+  "newFileFolderPath": "concepts",
+  "newFileLocation": "folder"
+}

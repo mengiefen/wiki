@@ -1,0 +1,9 @@
+node_modules/
+dist/
+daily/
+!daily/.gitkeep
+scripts/state.json
+knowledge/log.md
+knowledge/qa/
+*.sh
+.llm-wiki-session.db

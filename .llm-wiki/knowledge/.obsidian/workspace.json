@@ -1,0 +1,240 @@
+{
+  "main": {
+    "id": "main-split",
+    "type": "split",
+    "children": [
+      {
+        "id": "0e1582733f0f66be",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "main-leaf",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "concepts/llamaindex-agentic-patterns.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "llamaindex-agentic-patterns"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "left-split",
+    "type": "split",
+    "children": [
+      {
+        "id": "left-tabs",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "leaf-explorer",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Files"
+            }
+          },
+          {
+            "id": "leaf-search",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Search"
+            }
+          },
+          {
+            "id": "leaf-bookmarks",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "Bookmarks"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "right-split",
+    "type": "split",
+    "children": [
+      {
+        "id": "right-tabs",
+        "type": "tabs",
+        "dimension": 65.73556797020484,
+        "children": [
+          {
+            "id": "leaf-backlink",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "concepts/react-context-api.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Backlinks for react-context-api"
+            }
+          },
+          {
+            "id": "leaf-outgoing",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Outgoing links"
+            }
+          },
+          {
+            "id": "leaf-tag",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency"
+              },
+              "icon": "lucide-tags",
+              "title": "Tags"
+            }
+          },
+          {
+            "id": "leaf-outline",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {},
+              "icon": "lucide-list",
+              "title": "Outline"
+            }
+          },
+          {
+            "id": "leaf-graph",
+            "type": "leaf",
+            "state": {
+              "type": "graph",
+              "state": {},
+              "icon": "lucide-git-fork",
+              "title": "Graph view"
+            }
+          },
+          {
+            "id": "0601e8282e7e0745",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "All properties"
+            }
+          }
+        ],
+        "currentTab": 5
+      },
+      {
+        "id": "e1899057867ffcb1",
+        "type": "tabs",
+        "dimension": 34.26443202979516,
+        "children": [
+          {
+            "id": "10ac83b2bff83232",
+            "type": "leaf",
+            "state": {
+              "type": "calendar",
+              "state": {},
+              "icon": "calendar-with-checkmark",
+              "title": "Calendar"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Open quick switcher": false,
+      "graph:Open graph view": false,
+      "canvas:Create new canvas": true,
+      "command-palette:Open command palette": false,
+      "bases:Create new base": false,
+      "omnisearch:Omnisearch": false
+    }
+  },
+  "active": "main-leaf",
+  "lastOpenFiles": [
+    "concepts/agentic-patterns-core-map.md",
+    "learned/agentic-patterns.md",
+    "concepts/agentic-structures-comparison.md",
+    "concepts/cdd-agentic-patterns-map.md",
+    "concepts/llamaindex-agentic-patterns.md",
+    "concepts/next-js-caching-strategies.md",
+    "concepts/microsoft-agent-framework-patterns.md",
+    "concepts/llm-wiki-architecture.md",
+    "concepts/langchain-langgraph-agentic-patterns.md",
+    "concepts/react-query-v5.md",
+    "concepts/sdk-lifecycle-hooks.md",
+    "concepts/provenance-chain.md",
+    "concepts/architectural-layering.md",
+    "concepts/article-conventions.md",
+    "concepts/domain-purity.md",
+    "concepts/dependency-injection.md",
+    "learned/obsidian.md",
+    "learned/react-context.md",
+    "learned/react-query.md",
+    "learned/wiki-impl.md",
+    "learned/sdk-hooks.md",
+    "index.md",
+    "concepts/Untitled.base",
+    "Untitled 1.canvas",
+    "concepts/react-context-api.md",
+    "concepts/obsidian-vault-config.md",
+    "Untitled.canvas",
+    "concepts/wiki-command-taxonomy.md",
+    "concepts/basename.md",
+    "concepts/Untitled 3.base",
+    "concepts/Untitled 2.base",
+    "concepts/Untitled 1.base",
+    "learned"
+  ]
+}

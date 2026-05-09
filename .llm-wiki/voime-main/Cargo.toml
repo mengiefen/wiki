@@ -1,0 +1,87 @@
+[package]
+name = "voime"
+version = "0.1.0"
+edition = "2021"
+description = "Local offline voice input for cdd-desk wiki — mic capture, VAD, Whisper STT, speaker diarization"
+
+[[bin]]
+name = "voime"
+path = "src/main.rs"
+
+[lib]
+name = "cdd_voice"
+path = "src/lib.rs"
+
+[dependencies]
+# CLI argument parsing
+clap = { version = "4", features = ["derive"] }
+
+# Audio capture — CoreAudio on macOS (no extra system deps needed)
+cpal = "0.17"
+
+# Whisper STT — whisper.cpp Rust bindings
+# On macOS: Metal GPU acceleration via `metal` feature
+# Requires: cmake + Xcode CLT (`xcode-select --install`)
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+# VAD + offline ASR (sherpa-onnx Silero VAD, OfflineRecognizer)
+sherpa-onnx = "1.10"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Error handling
+anyhow = "1"
+
+# Async runtime (model download only)
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "fs", "io-util"] }
+reqwest = { version = "0.13", features = ["stream"] }
+
+# Progress bars + spinners for model download and live UI
+indicatif = "0.18"
+# Terminal colours (ANSI)
+colored = "3"
+# POSIX signal handling for Ctrl+C
+libc = "0.2"
+
+# XDG-compliant paths (~/.local/share, ~/.config)
+dirs = "6"
+
+# Optional LLM polishing via voime-llm (OpenAI-compatible endpoint)
+voime-llm = { path = "../voime-llm" }
+
+# UUIDs for speaker profiles
+uuid = { version = "1", features = ["v4"] }
+
+# Timestamps
+chrono = { version = "0.4", features = ["serde"] }
+
+# Thread-safe ring buffer for audio capture
+ringbuf = "0.5"
+
+# Stream combinators (used by model download)
+futures-util = "0.3"
+
+# Cursor injection — clipboard + keyboard simulation
+arboard = "3.6.1"
+enigo = "0.6.1"
+
+# Raw terminal key input for inject toggle hotkey
+# Must match ratatui's crossterm dep for type-unification
+crossterm = "0.29"
+
+# Setup wizard TUI
+ratatui = "0.30"
+
+[build-dependencies]
+# whisper-rs compiles whisper.cpp via cmake; nothing extra needed here
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[dev-dependencies]
+cpal = "0.17"
+tempfile = "3"

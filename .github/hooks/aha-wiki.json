@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js sessionStart",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js sessionStart",
+        "cwd": ".github/hooks",
+        "timeoutSec": 10
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js userPromptSubmitted",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js userPromptSubmitted",
+        "cwd": ".github/hooks",
+        "timeoutSec": 5
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js preToolUse",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js preToolUse",
+        "cwd": ".github/hooks",
+        "timeoutSec": 5
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js postToolUse",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js postToolUse",
+        "cwd": ".github/hooks",
+        "timeoutSec": 5
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js sessionEnd",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js sessionEnd",
+        "cwd": ".github/hooks",
+        "timeoutSec": 30
+      }
+    ],
+    "errorOccurred": [
+      {
+        "type": "command",
+        "bash": "node ../../.llm-wiki/dist/hooks/dispatch.js errorOccurred",
+        "powershell": "node ..\\..\\.llm-wiki\\dist\\hooks\\dispatch.js errorOccurred",
+        "cwd": ".github/hooks",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}
