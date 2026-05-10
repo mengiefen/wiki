@@ -26,3 +26,9 @@ tauri-plugin-global-shortcut = "2.3.1"
 tauri-plugin-positioner = "2.3.1"
 tauri-plugin-store = "2.4.3"
 
+# voime library — linked directly so we avoid subprocess overhead
+voime = { path = "../../voime-main" }
+arboard = "3.6.1"
+enigo = "0.6.1"
+libc = "0.2"
+

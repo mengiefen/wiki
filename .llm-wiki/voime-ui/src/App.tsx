@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ChevronRight } from "lucide-react";
 
-type Status = "idle" | "recording" | "transcribing";
+type Status = "idle" | "listening" | "recording" | "transcribing";
 
 const BAR_COUNT = 7;
 
@@ -13,11 +13,9 @@ export default function App() {
   const [bars, setBars] = useState<number[]>(Array(BAR_COUNT).fill(0.15));
   const rafRef = useRef<number>(0);
 
-  // Listen for status updates from the Rust backend
   useEffect(() => {
     const unlisten = listen<string>("voime-status", (e) => {
-      const s = e.payload as Status;
-      setStatus(s);
+      setStatus(e.payload as Status);
     });
     return () => {
       unlisten.then((fn) => fn());
@@ -39,11 +37,13 @@ export default function App() {
       rafRef.current = requestAnimationFrame(tick);
     } else {
       cancelAnimationFrame(rafRef.current);
-      setBars(
-        status === "transcribing"
-          ? Array(BAR_COUNT).fill(0.4)
-          : Array(BAR_COUNT).fill(0.15),
-      );
+      if (status === "transcribing") {
+        setBars(Array(BAR_COUNT).fill(0.4));
+      } else if (status === "listening") {
+        setBars(Array(BAR_COUNT).fill(0.25));
+      } else {
+        setBars(Array(BAR_COUNT).fill(0.15));
+      }
     }
     return () => cancelAnimationFrame(rafRef.current);
   }, [status]);
@@ -51,7 +51,7 @@ export default function App() {
   const barColor =
     status === "recording"
       ? "var(--bar-recording)"
-      : status === "transcribing"
+      : status === "transcribing" || status === "listening"
         ? "var(--bar-transcribing)"
         : "var(--bar-idle)";
 
