@@ -17,7 +17,7 @@ use voime::{
     session_store::SessionStore,
     speaker_store::SpeakerStore,
     transcribe::{TranscribeRequest, TranscribeResponse, Transcriber, WhisperTranscriber},
-    types::{VoiceConfig, VoiceSegment, WhisperModel},
+    types::{Language, VoiceConfig, VoiceSegment, WhisperModel},
     vad::{SherpaVad, VadEvent, VadProcessor},
 };
 
@@ -126,19 +126,30 @@ fn term_width() -> usize {
 
 #[derive(Debug, Clone, ValueEnum)]
 enum ModelArg {
+    // English-only (smaller, more accurate for EN)
     #[value(name = "tiny.en")]
     TinyEn,
     #[value(name = "base.en")]
     BaseEn,
     #[value(name = "small.en")]
     SmallEn,
+    // Multilingual (required for Dutch, Spanish, Auto-detect)
+    #[value(name = "tiny")]
+    Tiny,
+    #[value(name = "base")]
+    Base,
+    #[value(name = "small")]
+    Small,
 }
 impl From<ModelArg> for WhisperModel {
     fn from(m: ModelArg) -> Self {
         match m {
-            ModelArg::TinyEn => WhisperModel::TinyEn,
-            ModelArg::BaseEn => WhisperModel::BaseEn,
+            ModelArg::TinyEn  => WhisperModel::TinyEn,
+            ModelArg::BaseEn  => WhisperModel::BaseEn,
             ModelArg::SmallEn => WhisperModel::SmallEn,
+            ModelArg::Tiny    => WhisperModel::Tiny,
+            ModelArg::Base    => WhisperModel::Base,
+            ModelArg::Small   => WhisperModel::Small,
         }
     }
 }
@@ -210,6 +221,13 @@ struct Cli {
     #[arg(long)]
     inject: bool,
 
+    /// Transcription language: en | nl | es | auto
+    /// Non-English languages require a multilingual model (tiny/base/small).
+    /// If an English-only model is selected with a non-English language the
+    /// model is automatically upgraded to its multilingual counterpart.
+    #[arg(long, default_value = "en", value_name = "LANG")]
+    lang: String,
+
     /// Milliseconds to wait after recording ends before injecting.
     /// Use this to click your target field before the paste fires.
     #[arg(long, default_value_t = 500, value_name = "MS")]
@@ -239,8 +257,12 @@ fn main() -> Result<()> {
                 cli.model = match wz.model {
                     "base.en"  => ModelArg::BaseEn,
                     "small.en" => ModelArg::SmallEn,
+                    "tiny"     => ModelArg::Tiny,
+                    "base"     => ModelArg::Base,
+                    "small"    => ModelArg::Small,
                     _          => ModelArg::TinyEn,
                 };
+                cli.lang   = wz.language.to_string();
                 cli.llm    = wz.llm;
                 cli.inject = wz.inject;
                 mic_device = wz.device;
@@ -248,8 +270,23 @@ fn main() -> Result<()> {
         }
     }
 
+    // ── Language + model resolution ────────────────────────────────────────
+    let language = Language::from_str(&cli.lang).unwrap_or(Language::English);
+
+    // Auto-upgrade an English-only model when a non-English language is chosen.
+    if language.requires_multilingual_model() {
+        if let Some(upgraded) = match &cli.model {
+            ModelArg::TinyEn  => Some(ModelArg::Tiny),
+            ModelArg::BaseEn  => Some(ModelArg::Base),
+            ModelArg::SmallEn => Some(ModelArg::Small),
+            _                 => None,
+        } {
+            cli.model = upgraded;
+        }
+    }
+
     let model = WhisperModel::from(cli.model.clone());
-    let config = VoiceConfig::default_with_model(model);
+    let config = VoiceConfig::default_with_model_and_language(model, language);
 
     // ── LLM config resolution ──────────────────────────────────────────────
     // Priority: --llm-config path > ./llm.json > ~/.config/voime/llm.json
@@ -335,7 +372,7 @@ fn main() -> Result<()> {
         );
         let samples = read_pcm_file(&wav_path)?;
         let sp = pi_spinner("Loading model…");
-        let txr = suppress_stderr(|| WhisperTranscriber::new(&config.whisper_model_path()))?;
+        let txr = suppress_stderr(|| WhisperTranscriber::new_with_language(&config.whisper_model_path(), language))?;
         sp.finish_and_clear();
         let sp = pi_spinner("Transcribing…");
         let resp = suppress_stderr(|| {
@@ -373,7 +410,7 @@ fn main() -> Result<()> {
         config.whisper_model.file_name().pi_cyan()
     ));
     let t0 = Instant::now();
-    let txr = suppress_stderr(|| WhisperTranscriber::new(&config.whisper_model_path()))?;
+    let txr = suppress_stderr(|| WhisperTranscriber::new_with_language(&config.whisper_model_path(), language))?;
     let load_ms = t0.elapsed().as_millis();
     sp.finish_and_clear();
     pi_ok(&format!(
@@ -410,6 +447,9 @@ fn main() -> Result<()> {
         ModelArg::TinyEn  => "tiny.en",
         ModelArg::BaseEn  => "base.en",
         ModelArg::SmallEn => "small.en",
+        ModelArg::Tiny    => "tiny",
+        ModelArg::Base    => "base",
+        ModelArg::Small   => "small",
     };
     let mode_for_store = match &cli.mode {
         ModeArg::Stream  => "stream",
@@ -434,6 +474,7 @@ fn main() -> Result<()> {
                     cli.once,
                     llm_client.as_ref(),
                     cli.llm_context.as_deref(),
+                    language,
                     inject_active,
                     cli.inject_delay,
                     &cli.inject_suffix,
@@ -463,6 +504,7 @@ fn main() -> Result<()> {
                             cli.once,
                             llm_client.as_ref(),
                             cli.llm_context.as_deref(),
+                            language,
                             inject2,
                             cli.inject_delay,
                             &cli.inject_suffix,
@@ -518,6 +560,7 @@ fn stream_loop_json(
     once: bool,
     llm: Option<&voime_llm::client::OpenAiCompatClient>,
     llm_context_hint: Option<&str>,
+    language: Language,
     inject_active: Arc<AtomicBool>,
     inject_delay: u64,
     inject_suffix: &str,
@@ -576,10 +619,16 @@ fn stream_loop_json(
                 let text: &str = if let Some(client) = llm {
                     if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
                         use voime_llm::{
-                            polish::{build_polish_messages, PolishOptions},
+                            polish::{build_polish_messages, PolishLanguage, PolishOptions},
                             provider::LlmProvider,
                         };
-                        let mut opts = PolishOptions::default();
+                        let polish_lang = match language {
+                            Language::Dutch   => PolishLanguage::Dutch,
+                            Language::Spanish => PolishLanguage::Spanish,
+                            Language::Auto    => PolishLanguage::Auto,
+                            _                 => PolishLanguage::English,
+                        };
+                        let mut opts = PolishOptions::default().with_language(polish_lang);
                         if let Some(h) = llm_context_hint { opts = opts.with_context_hint(h); }
                         let msgs   = build_polish_messages(raw_text, opts);
                         let result = tokio::runtime::Runtime::new()
@@ -643,6 +692,7 @@ fn stream_audio(
     once: bool,
     llm: Option<&voime_llm::client::OpenAiCompatClient>,
     llm_context_hint: Option<&str>,
+    language: Language,
     inject_active: Arc<AtomicBool>,
     inject_delay: u64,
     inject_suffix: &str,
@@ -724,10 +774,16 @@ fn stream_audio(
                 let new_text: &str = if let Some(client) = llm {
                     if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
                         use voime_llm::{
-                            polish::{build_polish_messages, PolishOptions},
+                            polish::{build_polish_messages, PolishLanguage, PolishOptions},
                             provider::LlmProvider,
                         };
-                        let mut opts = PolishOptions::default();
+                        let polish_lang = match language {
+                            Language::Dutch   => PolishLanguage::Dutch,
+                            Language::Spanish => PolishLanguage::Spanish,
+                            Language::Auto    => PolishLanguage::Auto,
+                            _                 => PolishLanguage::English,
+                        };
+                        let mut opts = PolishOptions::default().with_language(polish_lang);
                         if let Some(h) = llm_context_hint { opts = opts.with_context_hint(h); }
                         let msgs   = build_polish_messages(raw_text, opts);
                         let result = tokio::runtime::Runtime::new()

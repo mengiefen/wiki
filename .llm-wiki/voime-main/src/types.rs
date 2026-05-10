@@ -32,6 +32,9 @@ pub struct AppConfig {
     pub inject_delay_ms: Option<u64>,
     /// String appended after each injected transcript (default " ").
     pub inject_suffix: Option<String>,
+    /// Transcription language code: "en" | "nl" | "es" | "auto".
+    /// Defaults to "en" if absent.
+    pub language: Option<String>,
     /// LLM provider settings — same fields as the standalone llm.json.
     /// When present, replaces the need for a separate llm.json file.
     pub llm: Option<LlmSection>,
@@ -103,8 +106,11 @@ pub struct VoiceConfig {
     /// Directory for speaker profile JSON files.
     /// Default: ~/.config/cdd-desk/speakers
     pub speakers_dir: PathBuf,
-    /// Whisper GGML model variant: tiny.en | base.en | small.en
+    /// Whisper GGML model variant.
     pub whisper_model: WhisperModel,
+    /// Transcription language passed to Whisper.
+    /// Default: `Language::English`
+    pub language: Language,
     /// Expected speaker count; -1 = auto-detect.
     pub num_speakers: i32,
     /// Cosine similarity threshold for speaker identification (0..1).
@@ -115,50 +121,138 @@ pub struct VoiceConfig {
     pub max_duration_secs: u64,
 }
 
+// ── Language ──────────────────────────────────────────────────────────────────
+
+/// Transcription language passed to Whisper.
+///
+/// `Auto` lets Whisper detect the language automatically (requires a multilingual
+/// model).  All non-English variants require a multilingual model file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Language {
+    #[default]
+    English,
+    Dutch,
+    Spanish,
+    Auto,
+}
+
+impl Language {
+    /// Parse a lowercase BCP-47 code or `"auto"`.
+    /// Returns `None` for unrecognised codes.
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "en"   => Some(Self::English),
+            "nl"   => Some(Self::Dutch),
+            "es"   => Some(Self::Spanish),
+            "auto" => Some(Self::Auto),
+            _      => None,
+        }
+    }
+
+    /// ISO 639-1 code to pass to `whisper_rs` `set_language()`.
+    /// Returns `None` for `Auto` (Whisper will auto-detect).
+    pub fn to_whisper_code(self) -> Option<&'static str> {
+        match self {
+            Self::English => Some("en"),
+            Self::Dutch   => Some("nl"),
+            Self::Spanish => Some("es"),
+            Self::Auto    => None,
+        }
+    }
+
+    /// Human-readable name shown in the wizard and CLI help.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Dutch   => "Dutch",
+            Self::Spanish => "Spanish",
+            Self::Auto    => "Auto-detect",
+        }
+    }
+
+    /// `true` when the language cannot be handled by the English-only `.en`
+    /// Whisper models — i.e. any variant that is not `English`.
+    pub fn requires_multilingual_model(self) -> bool {
+        !matches!(self, Self::English)
+    }
+}
+
+// ── WhisperModel ──────────────────────────────────────────────────────────────
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhisperModel {
+    // ── English-only (smaller, more accurate for EN) ──
     TinyEn,
     BaseEn,
     SmallEn,
+    // ── Multilingual (required for Dutch, Spanish, Auto) ──
+    Tiny,
+    Base,
+    Small,
 }
 
 impl WhisperModel {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
-            "tiny.en" => Some(Self::TinyEn),
-            "base.en" => Some(Self::BaseEn),
+            "tiny.en"  => Some(Self::TinyEn),
+            "base.en"  => Some(Self::BaseEn),
             "small.en" => Some(Self::SmallEn),
-            _ => None,
+            "tiny"     => Some(Self::Tiny),
+            "base"     => Some(Self::Base),
+            "small"    => Some(Self::Small),
+            _          => None,
         }
     }
 
     pub fn file_name(&self) -> &'static str {
         match self {
-            Self::TinyEn => "ggml-tiny.en.bin",
-            Self::BaseEn => "ggml-base.en.bin",
+            Self::TinyEn  => "ggml-tiny.en.bin",
+            Self::BaseEn  => "ggml-base.en.bin",
             Self::SmallEn => "ggml-small.en.bin",
+            Self::Tiny    => "ggml-tiny.bin",
+            Self::Base    => "ggml-base.bin",
+            Self::Small   => "ggml-small.bin",
         }
     }
 
     pub fn download_url(&self) -> &'static str {
         match self {
-            Self::TinyEn => {
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
-            }
-            Self::BaseEn => {
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-            }
-            Self::SmallEn => {
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
-            }
+            Self::TinyEn =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
+            Self::BaseEn =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
+            Self::SmallEn =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
+            Self::Tiny =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+            Self::Base =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+            Self::Small =>
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
         }
     }
 
     pub fn expected_min_bytes(&self) -> u64 {
         match self {
-            Self::TinyEn => 70_000_000,
-            Self::BaseEn => 140_000_000,
-            Self::SmallEn => 460_000_000,
+            Self::TinyEn  | Self::Tiny  => 70_000_000,
+            Self::BaseEn  | Self::Base  => 140_000_000,
+            Self::SmallEn | Self::Small => 460_000_000,
+        }
+    }
+
+    /// Returns `true` for the English-only `.en` model variants.
+    pub fn is_english_only(self) -> bool {
+        matches!(self, Self::TinyEn | Self::BaseEn | Self::SmallEn)
+    }
+
+    /// Map any `.en` variant to its multilingual counterpart.
+    /// Multilingual variants return themselves unchanged.
+    pub fn as_multilingual(self) -> Self {
+        match self {
+            Self::TinyEn  => Self::Tiny,
+            Self::BaseEn  => Self::Base,
+            Self::SmallEn => Self::Small,
+            other         => other,
         }
     }
 }
@@ -170,10 +264,18 @@ impl VoiceConfig {
             models_dir: home.join(".local/share/cdd-desk/voice-models"),
             speakers_dir: home.join(".config/cdd-desk/speakers"),
             whisper_model,
+            language: Language::English,
             num_speakers: -1,
             diarization_threshold: 0.5,
             vad_silence_ms: 1500,
             max_duration_secs: 30,
+        }
+    }
+
+    pub fn default_with_model_and_language(whisper_model: WhisperModel, language: Language) -> Self {
+        Self {
+            language,
+            ..Self::default_with_model(whisper_model)
         }
     }
 

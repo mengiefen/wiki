@@ -44,23 +44,33 @@ const WHITE:  Color = Color::Rgb(220, 220, 220);
 /// Settings collected by the wizard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WizardConfig {
-    pub mode:   &'static str,   // "stream" | "meeting"
-    pub model:  &'static str,
-    pub llm:    bool,
-    pub inject: bool,
-    pub device: Option<String>, // None → system default
+    pub mode:     &'static str,   // "stream" | "meeting"
+    pub model:    &'static str,   // e.g. "tiny.en" or "tiny" (multilingual)
+    pub language: &'static str,   // "en" | "nl" | "es" | "auto"
+    pub llm:      bool,
+    pub inject:   bool,
+    pub device:   Option<String>, // None → system default
 }
 
 // ── Pure helpers (unit-testable) ──────────────────────────────────────────────
 
 /// Map a select-answer string to a canonical model name.
+/// When `multilingual` is true the returned name omits the `.en` suffix so
+/// the multilingual GGML file is used instead.
 #[allow(dead_code)]
-pub fn resolve_model(answer: &str) -> &'static str {
+pub fn resolve_model(answer: &str, multilingual: bool) -> &'static str {
     let t = answer.trim_start_matches('○').trim().to_ascii_lowercase();
-    if      t.starts_with("tiny")  { "tiny.en"  }
-    else if t.starts_with("base")  { "base.en"  }
-    else if t.starts_with("small") { "small.en" }
-    else                           { "tiny.en"  }
+    if multilingual {
+        if      t.starts_with("tiny")  { "tiny"  }
+        else if t.starts_with("base")  { "base"  }
+        else if t.starts_with("small") { "small" }
+        else                           { "tiny"  }
+    } else {
+        if      t.starts_with("tiny")  { "tiny.en"  }
+        else if t.starts_with("base")  { "base.en"  }
+        else if t.starts_with("small") { "small.en" }
+        else                           { "tiny.en"  }
+    }
 }
 
 /// `true` when a provider config is readable from the default search paths.
@@ -69,8 +79,15 @@ pub fn is_llm_available() -> bool {
 }
 
 /// Construct a `WizardConfig` from the resolved parts.
-pub fn build_config(mode: &'static str, model: &'static str, llm: bool, inject: bool, device: Option<String>) -> WizardConfig {
-    WizardConfig { mode, model, llm, inject, device }
+pub fn build_config(
+    mode:     &'static str,
+    model:    &'static str,
+    language: &'static str,
+    llm:      bool,
+    inject:   bool,
+    device:   Option<String>,
+) -> WizardConfig {
+    WizardConfig { mode, model, language, llm, inject, device }
 }
 
 // ── Wizard state ──────────────────────────────────────────────────────────────
@@ -82,6 +99,7 @@ struct WizState {
     mic_devices: Vec<String>, // ["Default", device1, device2, ...]
     mic_idx:     usize,  // selected mic index (0 = Default)
     mic_scroll:  usize,  // scroll offset for mic list
+    lang_idx:    usize,  // 0=English 1=Dutch 2=Spanish 3=Auto
     mode_idx:    usize,  // 0=stream 1=meeting
     model_idx:   usize,  // 0=tiny 1=base 2=small
     bool_idx:    usize,  // 0=no   1=yes  (current bool step)
@@ -94,24 +112,49 @@ impl WizState {
     fn new(has_llm: bool, mic_devices: Vec<String>) -> Self {
         Self {
             step: 0, mic_devices, mic_idx: 0, mic_scroll: 0,
-            mode_idx: 0, model_idx: 0, bool_idx: 0,
+            lang_idx: 0, mode_idx: 0, model_idx: 0, bool_idx: 0,
             llm: false, inject: false, has_llm,
         }
     }
-    // step layout: 0=mic  1=mode  2=model  3=llm(optional)  last=inject
-    fn steps(&self) -> usize { if self.has_llm { 5 } else { 4 } }
+    // step layout: 0=mic  1=language  2=mode  3=model  4=llm(optional)  last=inject
+    fn steps(&self) -> usize { if self.has_llm { 6 } else { 5 } }
     fn mode_name(&self) -> &'static str {
         if self.mode_idx == 1 { "meeting" } else { "stream" }
     }
+    fn lang_code(&self) -> &'static str {
+        match self.lang_idx {
+            1 => "nl",
+            2 => "es",
+            3 => "auto",
+            _ => "en",
+        }
+    }
+    fn lang_display(&self) -> &'static str {
+        match self.lang_idx {
+            1 => "Dutch",
+            2 => "Spanish",
+            3 => "Auto-detect",
+            _ => "English",
+        }
+    }
     fn model_name(&self) -> &'static str {
-        match self.model_idx { 1 => "base.en", 2 => "small.en", _ => "tiny.en" }
+        let multilingual = self.lang_idx != 0; // anything other than English
+        match (self.model_idx, multilingual) {
+            (1, false) => "base.en",
+            (2, false) => "small.en",
+            (_, false) => "tiny.en",
+            (1, true)  => "base",
+            (2, true)  => "small",
+            (_, true)  => "tiny",
+        }
     }
     fn step_label(&self, s: usize) -> &'static str {
         match (s, self.has_llm) {
             (0, _)    => "Microphone",
-            (1, _)    => "Mode",
-            (2, _)    => "Whisper model",
-            (3, true) => "LLM polish",
+            (1, _)    => "Language",
+            (2, _)    => "Mode",
+            (3, _)    => "Whisper model",
+            (4, true) => "LLM polish",
             _         => "Inject (⌘V)",
         }
     }
@@ -121,25 +164,28 @@ impl WizState {
             (0, _)    => self.mic_devices.get(self.mic_idx)
                              .cloned()
                              .unwrap_or_else(|| "Default".to_string()),
-            (1, _)    => self.mode_name().to_string(),
-            (2, _)    => self.model_name().to_string(),
-            (3, true) => if self.llm    { "yes".into() } else { "no".into() },
+            (1, _)    => self.lang_display().to_string(),
+            (2, _)    => self.mode_name().to_string(),
+            (3, _)    => self.model_name().to_string(),
+            (4, true) => if self.llm    { "yes".into() } else { "no".into() },
             _         => if self.inject { "yes".into() } else { "no".into() },
         })
     }
     fn max_cursor(&self) -> usize {
         match self.step {
             0 => self.mic_devices.len().saturating_sub(1),
-            1 => 1,     // stream / meeting
-            2 => 2,     // tiny / base / small
+            1 => 3,     // English / Dutch / Spanish / Auto-detect
+            2 => 1,     // stream / meeting
+            3 => 2,     // tiny / base / small
             _ => 1,     // no / yes
         }
     }
     fn cursor(&self) -> usize {
         match self.step {
             0 => self.mic_idx,
-            1 => self.mode_idx,
-            2 => self.model_idx,
+            1 => self.lang_idx,
+            2 => self.mode_idx,
+            3 => self.model_idx,
             _ => self.bool_idx,
         }
     }
@@ -254,8 +300,9 @@ fn draw(f: &mut Frame, state: &WizState) {
                 }
             } else {
                 let opts: &[&str] = match s {
-                    1 => &["stream", "meeting"],
-                    2 => &["tiny",   "base",   "small"],
+                    1 => &["English", "Dutch", "Spanish", "Auto-detect"],
+                    2 => &["stream", "meeting"],
+                    3 => &["tiny",   "base",   "small"],
                     _ => &["no",     "yes"],
                 };
 
@@ -356,8 +403,9 @@ fn event_loop(
                             }
                         }
                     }
-                    1 => { if state.mode_idx  > 0 { state.mode_idx  -= 1; } }
-                    2 => { if state.model_idx > 0 { state.model_idx -= 1; } }
+                    1 => { if state.lang_idx  > 0 { state.lang_idx  -= 1; } }
+                    2 => { if state.mode_idx  > 0 { state.mode_idx  -= 1; } }
+                    3 => { if state.model_idx > 0 { state.model_idx -= 1; } }
                     _ => { if state.bool_idx  > 0 { state.bool_idx  -= 1; } }
                 }
             }
@@ -371,8 +419,9 @@ fn event_loop(
                             }
                         }
                     }
-                    1 => { if state.mode_idx  < state.max_cursor() { state.mode_idx  += 1; } }
-                    2 => { if state.model_idx < state.max_cursor() { state.model_idx += 1; } }
+                    1 => { if state.lang_idx  < state.max_cursor() { state.lang_idx  += 1; } }
+                    2 => { if state.mode_idx  < state.max_cursor() { state.mode_idx  += 1; } }
+                    3 => { if state.model_idx < state.max_cursor() { state.model_idx += 1; } }
                     _ => { if state.bool_idx  < state.max_cursor() { state.bool_idx  += 1; } }
                 }
             }
@@ -381,12 +430,13 @@ fn event_loop(
                 // commit current step's selection
                 match state.step {
                     0 => {} // mic_idx already tracks selection
-                    1 => {} // mode_idx already tracks selection
-                    2 => {} // model_idx already tracks selection
+                    1 => {} // lang_idx already tracks selection
+                    2 => {} // mode_idx already tracks selection
+                    3 => {} // model_idx already tracks selection
                     _ => {
                         let yes = state.bool_idx == 1;
                         match (state.step, state.has_llm) {
-                            (3, true) => state.llm    = yes,
+                            (4, true) => state.llm    = yes,
                             _         => state.inject  = yes,
                         }
                         state.bool_idx = 0;
@@ -398,7 +448,14 @@ fn event_loop(
                     } else {
                         state.mic_devices.get(state.mic_idx).cloned()
                     };
-                    return Ok(Some(build_config(state.mode_name(), state.model_name(), state.llm, state.inject, device)));
+                    return Ok(Some(build_config(
+                        state.mode_name(),
+                        state.model_name(),
+                        state.lang_code(),
+                        state.llm,
+                        state.inject,
+                        device,
+                    )));
                 }
                 state.step += 1;
             }
@@ -414,46 +471,82 @@ fn event_loop(
 mod tests {
     use super::*;
 
-    #[test]
-    fn resolve_model_tiny_prefix() { assert_eq!(resolve_model("○  tiny"), "tiny.en"); }
-    #[test]
-    fn resolve_model_base_prefix()  { assert_eq!(resolve_model("○  base"), "base.en"); }
-    #[test]
-    fn resolve_model_small_prefix() { assert_eq!(resolve_model("○  small"), "small.en"); }
+    // ── resolve_model ─────────────────────────────────────────────────────────
 
     #[test]
-    fn resolve_model_exact_names() {
-        assert_eq!(resolve_model("tiny.en"),  "tiny.en");
-        assert_eq!(resolve_model("base.en"),  "base.en");
-        assert_eq!(resolve_model("small.en"), "small.en");
+    fn resolve_model_english_returns_en_suffix() {
+        assert_eq!(resolve_model("○  tiny",  false), "tiny.en");
+        assert_eq!(resolve_model("○  base",  false), "base.en");
+        assert_eq!(resolve_model("○  small", false), "small.en");
+    }
+
+    #[test]
+    fn resolve_model_multilingual_omits_en_suffix() {
+        assert_eq!(resolve_model("○  tiny",  true), "tiny");
+        assert_eq!(resolve_model("○  base",  true), "base");
+        assert_eq!(resolve_model("○  small", true), "small");
+    }
+
+    #[test]
+    fn resolve_model_exact_en_names_english() {
+        assert_eq!(resolve_model("tiny.en",  false), "tiny.en");
+        assert_eq!(resolve_model("base.en",  false), "base.en");
+        assert_eq!(resolve_model("small.en", false), "small.en");
     }
 
     #[test]
     fn resolve_model_unknown_defaults_to_tiny() {
-        assert_eq!(resolve_model("unknown"), "tiny.en");
-        assert_eq!(resolve_model(""),        "tiny.en");
+        assert_eq!(resolve_model("unknown", false), "tiny.en");
+        assert_eq!(resolve_model("",        false), "tiny.en");
+        assert_eq!(resolve_model("unknown", true),  "tiny");
     }
 
     #[test]
     fn resolve_model_trims_whitespace() {
-        assert_eq!(resolve_model("  tiny.en  "), "tiny.en");
-        assert_eq!(resolve_model("  base.en  "), "base.en");
+        assert_eq!(resolve_model("  tiny.en  ", false), "tiny.en");
+        assert_eq!(resolve_model("  base.en  ", false), "base.en");
     }
+
+    // ── build_config ──────────────────────────────────────────────────────────
 
     #[test]
     fn build_config_roundtrip() {
-        let cfg = build_config("stream", "tiny.en", false, false, None);
-        assert_eq!(cfg.mode, "stream");
-        assert_eq!(cfg.model, "tiny.en");
+        let cfg = build_config("stream", "tiny.en", "en", false, false, None);
+        assert_eq!(cfg.mode,     "stream");
+        assert_eq!(cfg.model,    "tiny.en");
+        assert_eq!(cfg.language, "en");
         assert!(!cfg.llm);
         assert!(!cfg.inject);
         assert_eq!(cfg.device, None);
     }
 
     #[test]
+    fn build_config_dutch() {
+        let cfg = build_config("stream", "tiny", "nl", false, false, None);
+        assert_eq!(cfg.language, "nl");
+        assert_eq!(cfg.model,    "tiny");
+    }
+
+    #[test]
+    fn build_config_spanish() {
+        let cfg = build_config("meeting", "small", "es", true, true, None);
+        assert_eq!(cfg.language, "es");
+        assert_eq!(cfg.model,    "small");
+        assert!(cfg.llm);
+        assert!(cfg.inject);
+    }
+
+    #[test]
+    fn build_config_auto_language() {
+        let cfg = build_config("stream", "base", "auto", false, false, None);
+        assert_eq!(cfg.language, "auto");
+        assert_eq!(cfg.model,    "base");
+    }
+
+    #[test]
     fn build_config_all_on() {
-        let cfg = build_config("meeting", "small.en", true, true, None);
-        assert_eq!(cfg.mode, "meeting");
+        let cfg = build_config("meeting", "small.en", "en", true, true, None);
+        assert_eq!(cfg.mode,  "meeting");
         assert_eq!(cfg.model, "small.en");
         assert!(cfg.llm);
         assert!(cfg.inject);
@@ -461,17 +554,65 @@ mod tests {
 
     #[test]
     fn wizard_config_derives_clone_and_partialeq() {
-        let a = build_config("stream", "base.en", false, true, None);
+        let a = build_config("stream", "base.en", "en", false, true, None);
         assert_eq!(a.clone(), a);
     }
 
+    // ── WizState model_name resolves by language ──────────────────────────────
+
     #[test]
-    fn resolve_model_covers_all_wizard_choices() {
-        let choices = ["○  tiny", "○  base", "○  small"];
-        let expected = ["tiny.en", "base.en", "small.en"];
-        for (c, e) in choices.iter().zip(expected.iter()) {
-            assert_eq!(resolve_model(c), *e, "failed for: {c}");
-        }
+    fn wiz_state_model_name_english_returns_en_suffix() {
+        let mut st = WizState::new(false, vec!["Default".into()]);
+        st.lang_idx  = 0; // English
+        st.model_idx = 0; // tiny
+        assert_eq!(st.model_name(), "tiny.en");
+        st.model_idx = 1;
+        assert_eq!(st.model_name(), "base.en");
+        st.model_idx = 2;
+        assert_eq!(st.model_name(), "small.en");
+    }
+
+    #[test]
+    fn wiz_state_model_name_dutch_returns_multilingual() {
+        let mut st = WizState::new(false, vec!["Default".into()]);
+        st.lang_idx  = 1; // Dutch
+        st.model_idx = 0;
+        assert_eq!(st.model_name(), "tiny");
+        st.model_idx = 1;
+        assert_eq!(st.model_name(), "base");
+        st.model_idx = 2;
+        assert_eq!(st.model_name(), "small");
+    }
+
+    #[test]
+    fn wiz_state_model_name_auto_returns_multilingual() {
+        let mut st = WizState::new(false, vec!["Default".into()]);
+        st.lang_idx  = 3; // Auto
+        st.model_idx = 0;
+        assert_eq!(st.model_name(), "tiny");
+    }
+
+    // ── WizState step layout ──────────────────────────────────────────────────
+
+    #[test]
+    fn wiz_state_steps_with_llm() {
+        let st = WizState::new(true, vec!["Default".into()]);
+        assert_eq!(st.steps(), 6);
+    }
+
+    #[test]
+    fn wiz_state_steps_without_llm() {
+        let st = WizState::new(false, vec!["Default".into()]);
+        assert_eq!(st.steps(), 5);
+    }
+
+    #[test]
+    fn wiz_state_lang_code_mapping() {
+        let mut st = WizState::new(false, vec!["Default".into()]);
+        st.lang_idx = 0; assert_eq!(st.lang_code(), "en");
+        st.lang_idx = 1; assert_eq!(st.lang_code(), "nl");
+        st.lang_idx = 2; assert_eq!(st.lang_code(), "es");
+        st.lang_idx = 3; assert_eq!(st.lang_code(), "auto");
     }
 }
 

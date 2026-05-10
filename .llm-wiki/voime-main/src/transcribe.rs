@@ -1,4 +1,6 @@
 use anyhow::Result;
+#[cfg(not(test))]
+use crate::types::Language;
 
 /// A single time-aligned text segment returned by the STT engine.
 #[derive(Debug, Clone)]
@@ -64,13 +66,19 @@ pub fn merge_segment_text(segments: &[RawSegment]) -> String {
 /// The `#[cfg(not(test))]` guard keeps unit tests from requiring the model.
 #[cfg(not(test))]
 pub struct WhisperTranscriber {
-    ctx: whisper_rs::WhisperContext,
+    ctx:      whisper_rs::WhisperContext,
+    language: Language,
 }
 
 #[cfg(not(test))]
 impl WhisperTranscriber {
-    /// Load the whisper model from `model_path`.
+    /// Load the whisper model from `model_path`, defaulting to English.
     pub fn new(model_path: &std::path::Path) -> Result<Self> {
+        Self::new_with_language(model_path, Language::English)
+    }
+
+    /// Load the whisper model with an explicit transcription language.
+    pub fn new_with_language(model_path: &std::path::Path, language: Language) -> Result<Self> {
         let params = whisper_rs::WhisperContextParameters::default();
         let ctx = whisper_rs::WhisperContext::new_with_params(
             model_path
@@ -79,7 +87,7 @@ impl WhisperTranscriber {
             params,
         )
         .map_err(|e| anyhow::anyhow!("failed to load whisper model: {e:?}"))?;
-        Ok(Self { ctx })
+        Ok(Self { ctx, language })
     }
 }
 
@@ -94,7 +102,7 @@ impl Transcriber for WhisperTranscriber {
             .map_err(|e| anyhow::anyhow!("whisper create_state: {e:?}"))?;
 
         let mut params = FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(Some("en"));
+        params.set_language(self.language.to_whisper_code());
         params.set_print_progress(false);
         params.set_print_realtime(false);
 
