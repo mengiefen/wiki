@@ -5,6 +5,10 @@
 //!   body    (fill)    — scrollable transcript; each utterance is a bg-filled card
 //!   status  (1 row)   — animated waveform + listening / inject indicator
 //!   hints   (1 row)   — keyboard shortcuts
+//!
+//! Overlay (History mode):
+//!   Clear + Block::bordered() rendered over the full area;
+//!   scrollable list of all utterances, Esc returns to live view.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,10 +22,10 @@ use crossterm::{
 };
 use ratatui::{
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, Borders, Clear, Paragraph},
     Frame, Terminal,
 };
 
@@ -40,6 +44,8 @@ const TEAL:    Color = Color::Rgb(138, 190, 183);
 const CARD_BG: Color = Color::Reset;
 /// Card meta header — subtle gray, full-width.
 const META_BG: Color = Color::Rgb(38, 40, 55);
+/// History overlay background.
+const HIST_BG: Color = Color::Rgb(22, 24, 36);
 
 const WAVEFORM: &[&str] = &[
     "▁▁▁▁▁▁▁▁", "▁▂▁▁▁▁▁▁", "▂▃▂▁▁▁▁▁", "▃▄▃▂▁▁▁▁",
@@ -53,12 +59,13 @@ const WAVEFORM: &[&str] = &[
 /// A single transcribed utterance sent from the audio thread to the TUI.
 #[derive(Debug, Clone)]
 pub struct Utterance {
-    pub idx:      u32,
-    pub text:     String,
-    pub speaker:  Option<String>,
-    pub start_ms: u64,
-    pub end_ms:   u64,
-    pub conf:     f32,
+    pub idx:         u32,
+    pub text:        String,
+    pub speaker:     Option<String>,
+    pub start_ms:    u64,
+    pub end_ms:      u64,
+    pub conf:        f32,
+    pub translation: Option<String>,
 }
 
 /// Messages sent from the audio thread to the TUI event loop.
@@ -74,44 +81,61 @@ pub enum TuiEvent {
     Done,
 }
 
+// ── View ──────────────────────────────────────────────────────────────────────
+
+/// Which screen is the TUI currently showing.
+enum View {
+    /// Normal live-transcription view.
+    Live,
+    /// History overlay (full-screen popup over the live view).
+    History { scroll: u16 },
+}
+
 // ── App state ─────────────────────────────────────────────────────────────────
 
 struct App {
-    utterances:    Vec<Utterance>,
-    scroll:        u16,
-    inject:        Arc<AtomicBool>,
+    utterances:     Vec<Utterance>,
+    scroll:         u16,
+    inject:         Arc<AtomicBool>,
+    paused:         Arc<AtomicBool>,
+    llm_on:         Arc<AtomicBool>,
     #[allow(dead_code)]
-    running:       Arc<AtomicBool>,
-    #[allow(dead_code)]
-    wave_frame:    usize,
-    model:         String,
-    silence_s:     f64,
-    max_secs:      u64,
-    recording:     bool,
-    transcribing:  bool,
-    card_opened_at: Option<std::time::Instant>, // when current last card started
+    running:        Arc<AtomicBool>,
+    wave_frame:     usize,
+    model:          String,
+    silence_s:      f64,
+    max_secs:       u64,
+    recording:      bool,
+    transcribing:   bool,
+    card_opened_at: Option<std::time::Instant>,
+    view:           View,
 }
 
 impl App {
     fn new(
         inject:     Arc<AtomicBool>,
+        paused:     Arc<AtomicBool>,
+        llm_on:     Arc<AtomicBool>,
         running:    Arc<AtomicBool>,
         model:      String,
         silence_ms: u64,
         max_secs:   u64,
     ) -> Self {
         Self {
-            utterances:    Vec::new(),
-            scroll:        0,
+            utterances:     Vec::new(),
+            scroll:         0,
             inject,
+            paused,
+            llm_on,
             running,
-            wave_frame:    0,
+            wave_frame:     0,
             model,
-            silence_s:     silence_ms as f64 / 1000.0,
+            silence_s:      silence_ms as f64 / 1000.0,
             max_secs,
-            recording:     false,
-            transcribing:  false,
+            recording:      false,
+            transcribing:   false,
             card_opened_at: None,
+            view:           View::Live,
         }
     }
 
@@ -140,6 +164,17 @@ impl App {
             last.end_ms = u.end_ms;
             // running average confidence
             last.conf = (last.conf + u.conf) / 2.0;
+            // merge translation: append with space; if new has one and old does not, adopt it
+            match (&mut last.translation, u.translation) {
+                (Some(existing), Some(new)) => {
+                    existing.push(' ');
+                    existing.push_str(&new);
+                }
+                (None, Some(new)) => {
+                    last.translation = Some(new);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -150,6 +185,8 @@ impl App {
 /// the audio thread signals completion via [`TuiEvent::Done`].
 pub fn run_live(
     inject:     Arc<AtomicBool>,
+    paused:     Arc<AtomicBool>,
+    llm_on:     Arc<AtomicBool>,
     running:    Arc<AtomicBool>,
     rx:         std::sync::mpsc::Receiver<TuiEvent>,
     model:      String,
@@ -161,7 +198,9 @@ pub fn run_live(
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let result = event_loop(&mut terminal, inject, running, rx, model, silence_ms, max_secs);
+    let result = event_loop(
+        &mut terminal, inject, paused, llm_on, running, rx, model, silence_ms, max_secs,
+    );
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -174,13 +213,15 @@ pub fn run_live(
 fn event_loop(
     terminal:   &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     inject:     Arc<AtomicBool>,
+    paused:     Arc<AtomicBool>,
+    llm_on:     Arc<AtomicBool>,
     running:    Arc<AtomicBool>,
     rx:         std::sync::mpsc::Receiver<TuiEvent>,
     model:      String,
     silence_ms: u64,
     max_secs:   u64,
 ) -> Result<()> {
-    let mut app = App::new(inject, running.clone(), model, silence_ms, max_secs);
+    let mut app = App::new(inject, paused, llm_on, running.clone(), model, silence_ms, max_secs);
 
     loop {
         // ── Drain TUI events from audio thread ─────────────────────────────
@@ -224,9 +265,11 @@ fn event_loop(
         let lines    = build_lines(&app.utterances, app.recording, app.transcribing, tw);
         let n_lines  = lines.len() as u16;
 
-        // Auto-scroll to bottom when a new utterance arrives.
+        // Auto-scroll to bottom when a new utterance arrives (only in live view).
         if got_new {
-            app.scroll = n_lines;
+            if let View::Live = app.view {
+                app.scroll = n_lines;
+            }
         }
 
         terminal.draw(|f| draw(f, &app, &lines))?;
@@ -237,23 +280,81 @@ fn event_loop(
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => {
-                        running.store(false, Ordering::SeqCst);
-                        break;
+
+                match &app.view {
+                    // ── History overlay keys ───────────────────────────────
+                    View::History { scroll } => {
+                        let hist_scroll = *scroll;
+                        match key.code {
+                            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => {
+                                app.view = View::Live;
+                            }
+                            KeyCode::Up => {
+                                if let View::History { ref mut scroll } = app.view {
+                                    *scroll = scroll.saturating_sub(1);
+                                }
+                            }
+                            KeyCode::Down => {
+                                if let View::History { ref mut scroll } = app.view {
+                                    *scroll = scroll.saturating_add(1);
+                                }
+                            }
+                            KeyCode::Home => {
+                                app.view = View::History { scroll: 0 };
+                            }
+                            KeyCode::End => {
+                                // we'll clamp in draw; just set large
+                                let _ = hist_scroll;
+                                app.view = View::History { scroll: u16::MAX };
+                            }
+                            _ => {}
+                        }
                     }
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        running.store(false, Ordering::SeqCst);
-                        break;
+
+                    // ── Live view keys ─────────────────────────────────────
+                    View::Live => {
+                        match key.code {
+                            KeyCode::Char('q') => {
+                                running.store(false, Ordering::SeqCst);
+                                break;
+                            }
+                            KeyCode::Esc => {
+                                running.store(false, Ordering::SeqCst);
+                                break;
+                            }
+                            KeyCode::Char('c')
+                                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                            {
+                                running.store(false, Ordering::SeqCst);
+                                break;
+                            }
+                            // inject toggle
+                            KeyCode::Char('i') => {
+                                app.inject.fetch_xor(true, Ordering::SeqCst);
+                            }
+                            // llm polish toggle
+                            KeyCode::Char('l') => {
+                                app.llm_on.fetch_xor(true, Ordering::SeqCst);
+                            }
+                            // pause / resume
+                            KeyCode::Char('p') => {
+                                app.paused.store(true, Ordering::SeqCst);
+                            }
+                            KeyCode::Char('r') => {
+                                app.paused.store(false, Ordering::SeqCst);
+                            }
+                            // history overlay
+                            KeyCode::Char('h') => {
+                                app.view = View::History { scroll: u16::MAX };
+                            }
+                            // scroll live transcript
+                            KeyCode::Up   => { app.scroll = app.scroll.saturating_sub(1); }
+                            KeyCode::Down => { app.scroll = app.scroll.saturating_add(1); }
+                            KeyCode::Home => { app.scroll = 0; }
+                            KeyCode::End  => { app.scroll = n_lines; }
+                            _ => {}
+                        }
                     }
-                    KeyCode::Char('i') => {
-                        app.inject.fetch_xor(true, Ordering::SeqCst);
-                    }
-                    KeyCode::Up   => { app.scroll = app.scroll.saturating_sub(1); }
-                    KeyCode::Down => { app.scroll = app.scroll.saturating_add(1); }
-                    KeyCode::Home => { app.scroll = 0; }
-                    KeyCode::End  => { app.scroll = n_lines; }
-                    _ => {}
                 }
             }
         }
@@ -379,6 +480,23 @@ fn build_lines(utterances: &[Utterance], recording: bool, transcribing: bool, wi
             ]));
         }
 
+        // ── translation line (teal, dim, indented) ─────────────────────────
+        if let Some(ref tr) = utt.translation {
+            let tr_style = Style::default().bg(CARD_BG).fg(TEAL);
+            let tr_prefix = "→ ";
+            let tr_body_w = body_w.saturating_sub(tr_prefix.len());
+            for (i, wrapped) in wrap_text(tr, tr_body_w).into_iter().enumerate() {
+                let prefix = if i == 0 { tr_prefix } else { "  " };
+                let line_text = format!("{prefix}{wrapped}");
+                let right_pad = width.saturating_sub(GUTTER + line_text.len());
+                out.push(Line::from(vec![
+                    Span::styled(" ".repeat(GUTTER), card_text),
+                    Span::styled(line_text, tr_style),
+                    Span::styled(" ".repeat(right_pad), card_text),
+                ]));
+            }
+        }
+
         // ── bottom padding (1 row) ────────────────────────────────────────
         out.push(blank_bg(CARD_BG, width));
     }
@@ -403,11 +521,116 @@ fn build_lines(utterances: &[Utterance], recording: bool, transcribing: bool, wi
     out
 }
 
+// ── History overlay lines ─────────────────────────────────────────────────────
+
+/// Build compact history lines for the overlay panel.
+/// Each utterance is one (or a few) rows: time · speaker · text (→ translation).
+fn build_history_lines(utterances: &[Utterance], inner_w: usize) -> Vec<Line<'static>> {
+    const GUTTER: usize = 2;
+    let mut out: Vec<Line<'static>> = Vec::new();
+
+    if utterances.is_empty() {
+        out.push(Line::from(Span::styled(
+            "  No utterances yet.",
+            Style::default().fg(DIM),
+        )));
+        return out;
+    }
+
+    for utt in utterances {
+        // ── separator ─────────────────────────────────────────────────────
+        out.push(Line::from(Span::styled(
+            "─".repeat(inner_w),
+            Style::default().fg(Color::Rgb(50, 52, 70)),
+        )));
+
+        // ── meta line: #N · time · conf% · speaker ────────────────────────
+        let pct = (utt.conf * 100.0).min(99.0) as u8;
+        let time_str = format!(
+            "{:.1}s–{:.1}s",
+            utt.start_ms as f64 / 1000.0,
+            utt.end_ms   as f64 / 1000.0,
+        );
+        let spk = utt.speaker.as_deref().unwrap_or("");
+        let meta_str = if spk.is_empty() {
+            format!("#{} · {} · {}%", utt.idx, time_str, pct)
+        } else {
+            format!("#{} · {} · {}%  👤 {}", utt.idx, time_str, pct, spk)
+        };
+        out.push(Line::from(vec![
+            Span::styled(" ".repeat(GUTTER), Style::default().bg(HIST_BG)),
+            Span::styled(meta_str, Style::default().fg(DIM).bg(HIST_BG)),
+        ]));
+
+        // ── body text (word-wrapped) ───────────────────────────────────────
+        let body_w = inner_w.saturating_sub(GUTTER);
+        for line in wrap_text(&utt.text, body_w) {
+            out.push(Line::from(vec![
+                Span::styled(" ".repeat(GUTTER), Style::default().bg(HIST_BG)),
+                Span::styled(
+                    line,
+                    Style::default().fg(WHITE).add_modifier(Modifier::BOLD).bg(HIST_BG),
+                ),
+            ]));
+        }
+
+        // ── translation ────────────────────────────────────────────────────
+        if let Some(ref tr) = utt.translation {
+            let tr_prefix = "→ ";
+            let tr_w = body_w.saturating_sub(tr_prefix.len());
+            for (i, wrapped) in wrap_text(tr, tr_w).into_iter().enumerate() {
+                let prefix = if i == 0 { tr_prefix } else { "  " };
+                out.push(Line::from(vec![
+                    Span::styled(" ".repeat(GUTTER), Style::default().bg(HIST_BG)),
+                    Span::styled(
+                        format!("{prefix}{wrapped}"),
+                        Style::default().fg(TEAL).bg(HIST_BG),
+                    ),
+                ]));
+            }
+        }
+    }
+
+    // final separator
+    out.push(Line::from(Span::styled(
+        "─".repeat(inner_w),
+        Style::default().fg(Color::Rgb(50, 52, 70)),
+    )));
+
+    out
+}
+
+// ── Centering helper ──────────────────────────────────────────────────────────
+
+/// Returns a [`Rect`] centered inside `r` with the given percentage dimensions.
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let margin_v = (100 - percent_y) / 2;
+    let margin_h = (100 - percent_x) / 2;
+    let popup_vert = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(margin_v),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage(margin_v),
+        ])
+        .split(r);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(margin_h),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage(margin_h),
+        ])
+        .split(popup_vert[1])[1]
+}
+
 // ── Draw ──────────────────────────────────────────────────────────────────────
 
 fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
-    let area   = f.area();
-    let inj_on = app.inject.load(Ordering::SeqCst);
+    let area      = f.area();
+    let inj_on    = app.inject.load(Ordering::SeqCst);
+    let is_paused = app.paused.load(Ordering::SeqCst);
+    let llm_on    = app.llm_on.load(Ordering::SeqCst);
 
     // ── Layout: header(2) | body(fill) | status(1) | hints(1) ─────────────
     let chunks = Layout::default()
@@ -421,8 +644,7 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
         .split(area);
 
     // ── Header ─────────────────────────────────────────────────────────────
-    //   ◉ voime  ·  model  ·  pause Xs  ·  max Xs  ·  ⌨ ON/OFF
-    //   ─────────────────────────────────────────────────────────
+    //   ◉ voime  ·  model  ·  pause Xs  ·  max Xs  ·  ⌨ ON/OFF  ·  ⏸/▶  ·  LLM ON/OFF
     let dot_style = if inj_on {
         Style::default().fg(GREEN).add_modifier(Modifier::BOLD)
     } else {
@@ -432,6 +654,16 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
         ("⌨ ON",  Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
     } else {
         ("⌨ OFF", Style::default().fg(DIM))
+    };
+    let (pause_label, pause_style) = if is_paused {
+        ("⏸ PAUSED", Style::default().fg(YELLOW).add_modifier(Modifier::BOLD))
+    } else {
+        ("▶ live",   Style::default().fg(DIM))
+    };
+    let (llm_label, llm_style) = if llm_on {
+        ("LLM ON",  Style::default().fg(TEAL).add_modifier(Modifier::BOLD))
+    } else {
+        ("LLM OFF", Style::default().fg(DIM))
     };
 
     let info_row = Line::from(vec![
@@ -445,6 +677,10 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
         Span::styled(format!("{}s max",   app.max_secs),  Style::default().fg(DIM)),
         Span::styled("  ·  ",   Style::default().fg(DIM)),
         Span::styled(inj_label, inj_lbl_style),
+        Span::styled("  ·  ",   Style::default().fg(DIM)),
+        Span::styled(pause_label, pause_style),
+        Span::styled("  ·  ",   Style::default().fg(DIM)),
+        Span::styled(llm_label,  llm_style),
     ]);
 
     let rule_w   = area.width.saturating_sub(2) as usize;
@@ -463,27 +699,83 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
     );
 
     // ── Status bar ─────────────────────────────────────────────────────────
-    let wave   = WAVEFORM[app.wave_frame % WAVEFORM.len()];
+    let (wave_str, wave_color, status_label) = if is_paused {
+        ("  ⏸  ", YELLOW, "Paused")
+    } else {
+        (WAVEFORM[app.wave_frame % WAVEFORM.len()], RED, "Listening")
+    };
     let status = Paragraph::new(Line::from(vec![
-        Span::styled("  ",        Style::default()),
-        Span::styled(wave,        Style::default().fg(RED)),
-        Span::styled("  ",        Style::default()),
-        Span::styled("Listening", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-        Span::styled("…",         Style::default().fg(DIM)),
+        Span::styled("  ",           Style::default()),
+        Span::styled(wave_str,       Style::default().fg(wave_color)),
+        Span::styled("  ",           Style::default()),
+        Span::styled(status_label,   Style::default().fg(wave_color).add_modifier(Modifier::BOLD)),
+        Span::styled("…",            Style::default().fg(DIM)),
     ]));
     f.render_widget(status, chunks[2]);
 
-    // ── Hint bar ───────────────────────────────────────────────────────────
-    let hints = Paragraph::new(Line::from(vec![
-        Span::styled("  ",              Style::default()),
-        Span::styled("↑↓",             Style::default().fg(CYAN)),
-        Span::styled(" scroll",        Style::default().fg(DIM)),
-        Span::styled("  ·  ",          Style::default().fg(DIM)),
-        Span::styled("i",              Style::default().fg(CYAN)),
-        Span::styled(" toggle inject", Style::default().fg(DIM)),
-        Span::styled("  ·  ",          Style::default().fg(DIM)),
-        Span::styled("q",              Style::default().fg(CYAN)),
-        Span::styled(" quit",          Style::default().fg(DIM)),
-    ]));
+    // ── Hint bar (context-sensitive) ───────────────────────────────────────
+    let hints = match &app.view {
+        View::History { .. } => Paragraph::new(Line::from(vec![
+            Span::styled("  ",             Style::default()),
+            Span::styled("↑↓",            Style::default().fg(CYAN)),
+            Span::styled(" scroll",       Style::default().fg(DIM)),
+            Span::styled("  ·  ",         Style::default().fg(DIM)),
+            Span::styled("esc",           Style::default().fg(CYAN)),
+            Span::styled(" close",        Style::default().fg(DIM)),
+        ])),
+        View::Live => Paragraph::new(Line::from(vec![
+            Span::styled("  ",             Style::default()),
+            Span::styled("↑↓",            Style::default().fg(CYAN)),
+            Span::styled(" scroll  ",     Style::default().fg(DIM)),
+            Span::styled("i",             Style::default().fg(CYAN)),
+            Span::styled(" inject  ",     Style::default().fg(DIM)),
+            Span::styled("l",             Style::default().fg(CYAN)),
+            Span::styled(" llm  ",        Style::default().fg(DIM)),
+            Span::styled("p",             Style::default().fg(CYAN)),
+            Span::styled("/",             Style::default().fg(DIM)),
+            Span::styled("r",             Style::default().fg(CYAN)),
+            Span::styled(" pause/resume  ", Style::default().fg(DIM)),
+            Span::styled("h",             Style::default().fg(CYAN)),
+            Span::styled(" history  ",    Style::default().fg(DIM)),
+            Span::styled("q",             Style::default().fg(CYAN)),
+            Span::styled(" quit",         Style::default().fg(DIM)),
+        ])),
+    };
     f.render_widget(hints, chunks[3]);
+
+    // ── History overlay ────────────────────────────────────────────────────
+    if let View::History { scroll: hist_scroll } = app.view {
+        let popup_area = centered_rect(92, 88, area);
+
+        // 1. Clear the area beneath the popup so old content doesn't bleed through.
+        f.render_widget(Clear, popup_area);
+
+        // 2. Draw the bordered box.
+        let count = app.utterances.len();
+        let title = format!(" History — {} utterance{} ", count, if count == 1 { "" } else { "s" });
+        let block = Block::default()
+            .title(title)
+            .title_style(Style::default().fg(CYAN).add_modifier(Modifier::BOLD))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(BLUE))
+            .style(Style::default().bg(HIST_BG));
+
+        let inner = block.inner(popup_area);
+        f.render_widget(block, popup_area);
+
+        // 3. Build and render scrollable history lines inside the block.
+        let inner_w = inner.width as usize;
+        let hist_lines = build_history_lines(&app.utterances, inner_w);
+        let hist_total = hist_lines.len() as u16;
+        let hist_body  = inner.height;
+        let max_hist   = hist_total.saturating_sub(hist_body);
+        let clamped    = hist_scroll.min(max_hist);
+
+        f.render_widget(
+            Paragraph::new(hist_lines)
+                .scroll((clamped, 0))
+                .style(Style::default().bg(HIST_BG)),
+            inner,
+        );
+    }
 }

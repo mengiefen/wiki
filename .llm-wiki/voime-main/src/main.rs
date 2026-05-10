@@ -196,6 +196,12 @@ struct Cli {
     #[arg(long)]
     llm: bool,
 
+    /// Translate each utterance to English via LLM (requires a non-English
+    /// language and a configured LLM). Implies an LLM client is created even
+    /// when --llm is not set.
+    #[arg(long)]
+    translate: bool,
+
     /// Path to llm.json config file.
     /// Defaults: ./llm.json → ~/.config/voime/llm.json
     #[arg(long, value_name = "PATH")]
@@ -262,10 +268,11 @@ fn main() -> Result<()> {
                     "small"    => ModelArg::Small,
                     _          => ModelArg::TinyEn,
                 };
-                cli.lang   = wz.language.to_string();
-                cli.llm    = wz.llm;
-                cli.inject = wz.inject;
-                mic_device = wz.device;
+                cli.lang      = wz.language.to_string();
+                cli.llm       = wz.llm;
+                cli.translate = wz.translate;
+                cli.inject    = wz.inject;
+                mic_device    = wz.device;
             }
         }
     }
@@ -291,14 +298,14 @@ fn main() -> Result<()> {
     // ── LLM config resolution ──────────────────────────────────────────────
     // Priority: --llm-config path > ./llm.json > ~/.config/voime/llm.json
     // --llm-model and --llm-base-url override individual fields afterwards.
-    let llm_client: Option<voime_llm::client::OpenAiCompatClient> = if cli.llm {
+    let llm_client: Option<voime_llm::client::OpenAiCompatClient> = if cli.llm || cli.translate {
         use voime_llm::{client::OpenAiCompatClient, types::ProviderConfig};
 
         let mut cfg = match cli.llm_config.as_deref() {
             Some(p) => ProviderConfig::from_file(p)
                 .with_context(|| format!("loading llm config from {}", p.display()))?,
             None    => ProviderConfig::from_default_locations()
-                .context("--llm enabled but no llm.json found; create ./llm.json or ~/.config/voime/llm.json")?,
+                .context("--llm/--translate enabled but no llm.json found; create ./llm.json or ~/.config/voime/llm.json")?,
         };
         if let Some(m) = cli.llm_model.clone() {
             cfg = cfg.with_model(m);
@@ -475,6 +482,7 @@ fn main() -> Result<()> {
                     llm_client.as_ref(),
                     cli.llm_context.as_deref(),
                     language,
+                    cli.translate,
                     inject_active,
                     cli.inject_delay,
                     &cli.inject_suffix,
@@ -487,7 +495,13 @@ fn main() -> Result<()> {
                 let silence_ms       = cli.silence_ms;
                 let max_secs         = cli.max_secs;
 
+                // Shared flags toggled by the TUI and read by the audio thread.
+                let paused = Arc::new(AtomicBool::new(false));
+                let llm_on = Arc::new(AtomicBool::new(cli.llm));
+
                 let inject2  = Arc::clone(&inject_active);
+                let paused2  = Arc::clone(&paused);
+                let llm_on2  = Arc::clone(&llm_on);
                 let running2 = Arc::clone(&running);
 
                 std::thread::scope(|sc| -> Result<()> {
@@ -499,12 +513,15 @@ fn main() -> Result<()> {
                             speaker_store.as_ref(),
                             config.diarization_threshold,
                             running2,
+                            paused2,
+                            llm_on2,
                             silence_ms,
                             max_secs,
                             cli.once,
                             llm_client.as_ref(),
                             cli.llm_context.as_deref(),
                             language,
+                            cli.translate,
                             inject2,
                             cli.inject_delay,
                             &cli.inject_suffix,
@@ -514,6 +531,8 @@ fn main() -> Result<()> {
                     });
                     tui::run_live(
                         inject_active,
+                        paused,
+                        llm_on,
                         running,
                         tui_rx,
                         model_name,
@@ -561,6 +580,7 @@ fn stream_loop_json(
     llm: Option<&voime_llm::client::OpenAiCompatClient>,
     llm_context_hint: Option<&str>,
     language: Language,
+    translate: bool,
     inject_active: Arc<AtomicBool>,
     inject_delay: u64,
     inject_suffix: &str,
@@ -640,6 +660,34 @@ fn stream_loop_json(
                     } else { raw_text }
                 } else { raw_text };
 
+                // ── LLM translation to English ────────────────────────────
+                let translation_buf: String;
+                let translation: Option<&str> = if translate
+                    && !text.is_empty()
+                    && !is_whisper_noise(text)
+                    && language.requires_multilingual_model() // i.e. non-English
+                {
+                    if let Some(client) = llm {
+                        use voime_llm::{
+                            polish::PolishLanguage,
+                            provider::LlmProvider,
+                            translate::build_translate_messages,
+                        };
+                        let tr_lang = match language {
+                            Language::Dutch   => PolishLanguage::Dutch,
+                            Language::Spanish => PolishLanguage::Spanish,
+                            _                 => PolishLanguage::Auto,
+                        };
+                        let msgs   = build_translate_messages(text, tr_lang);
+                        let result = tokio::runtime::Runtime::new()
+                            .map(|rt| rt.block_on(client.complete(msgs)));
+                        match result {
+                            Ok(Ok(t)) => { translation_buf = t; Some(translation_buf.trim()) }
+                            _         => None,
+                        }
+                    } else { None }
+                } else { None };
+
                 if inject_active.load(Ordering::SeqCst) && !text.is_empty() && !is_whisper_noise(text) {
                     inject_transcript(text, inject_suffix, inject_delay);
                 }
@@ -661,6 +709,7 @@ fn stream_loop_json(
                     raw_text,
                     polished_to_store,
                     speaker.as_deref(),
+                    translation,
                     0,
                     0,
                     avg_conf,
@@ -687,12 +736,15 @@ fn stream_audio(
     speakers: Option<&SpeakerStore>,
     spk_thresh: f32,
     running: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    llm_on: Arc<AtomicBool>,
     silence_ms: u64,
     max_secs: u64,
     once: bool,
     llm: Option<&voime_llm::client::OpenAiCompatClient>,
     llm_context_hint: Option<&str>,
     language: Language,
+    translate: bool,
     inject_active: Arc<AtomicBool>,
     inject_delay: u64,
     inject_suffix: &str,
@@ -711,12 +763,19 @@ fn stream_audio(
     let mut preroll: std::collections::VecDeque<Vec<f32>> = std::collections::VecDeque::with_capacity(PREROLL_WINDOWS + 1);
 
     'outer: while running.load(Ordering::SeqCst) {
+        // When paused, drain one audio window (to avoid buffer build-up) and retry.
+        if paused.load(Ordering::SeqCst) {
+            let _ = source.next_window();
+            continue;
+        }
+
         let mut buf = Vec::<f32>::new();
         let mut spoke = false;
         let mut last_vad_at: Option<Instant> = None;
 
         'collect: loop {
             if !running.load(Ordering::SeqCst) { break; }
+            if paused.load(Ordering::SeqCst)   { break; } // abort collect if paused mid-utterance
             if buf.len() >= MAX_SPEECH_SAMPLES  { break; }
             let window = match source.next_window() {
                 Ok(w)  => w,
@@ -771,7 +830,7 @@ fn stream_audio(
                 let raw_text = raw.trim();
 
                 let polished_buf: String;
-                let new_text: &str = if let Some(client) = llm {
+                let new_text: &str = if let Some(client) = llm.filter(|_| llm_on.load(Ordering::SeqCst)) {
                     if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
                         use voime_llm::{
                             polish::{build_polish_messages, PolishLanguage, PolishOptions},
@@ -795,6 +854,34 @@ fn stream_audio(
                     } else { raw_text }
                 } else { raw_text };
 
+                // ── LLM translation to English ────────────────────────────
+                let translation_buf: String;
+                let translation: Option<&str> = if translate
+                    && !new_text.is_empty()
+                    && !is_whisper_noise(new_text)
+                    && language.requires_multilingual_model()
+                {
+                    if let Some(client) = llm.filter(|_| llm_on.load(Ordering::SeqCst)) {
+                        use voime_llm::{
+                            polish::PolishLanguage,
+                            provider::LlmProvider,
+                            translate::build_translate_messages,
+                        };
+                        let tr_lang = match language {
+                            Language::Dutch   => PolishLanguage::Dutch,
+                            Language::Spanish => PolishLanguage::Spanish,
+                            _                 => PolishLanguage::Auto,
+                        };
+                        let msgs   = build_translate_messages(new_text, tr_lang);
+                        let result = tokio::runtime::Runtime::new()
+                            .map(|rt| rt.block_on(client.complete(msgs)));
+                        match result {
+                            Ok(Ok(t)) => { translation_buf = t; Some(translation_buf.trim()) }
+                            _         => None,
+                        }
+                    } else { None }
+                } else { None };
+
                 if inject_active.load(Ordering::SeqCst) && !new_text.is_empty() && !is_whisper_noise(new_text) {
                     inject_transcript(new_text, inject_suffix, inject_delay);
                 }
@@ -817,18 +904,20 @@ fn stream_audio(
                         raw_text,
                         polished_to_store,
                         speaker.as_deref(),
+                        translation,
                         start_ms,
                         end_ms,
                         avg_conf,
                     );
 
                     let utt = tui::Utterance {
-                        idx:      utt_idx,
-                        text:     new_text.to_string(),
-                        speaker:  speaker.clone(),
+                        idx:         utt_idx,
+                        text:        new_text.to_string(),
+                        speaker:     speaker.clone(),
                         start_ms,
                         end_ms,
-                        conf:     avg_conf,
+                        conf:        avg_conf,
+                        translation: translation.map(|s| s.to_string()),
                     };
                     if tx.send(tui::TuiEvent::Utterance(utt)).is_err() {
                         break 'outer; // TUI has exited

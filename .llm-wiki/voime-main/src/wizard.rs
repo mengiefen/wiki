@@ -44,12 +44,13 @@ const WHITE:  Color = Color::Rgb(220, 220, 220);
 /// Settings collected by the wizard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WizardConfig {
-    pub mode:     &'static str,   // "stream" | "meeting"
-    pub model:    &'static str,   // e.g. "tiny.en" or "tiny" (multilingual)
-    pub language: &'static str,   // "en" | "nl" | "es" | "auto"
-    pub llm:      bool,
-    pub inject:   bool,
-    pub device:   Option<String>, // None → system default
+    pub mode:      &'static str,   // "stream" | "meeting"
+    pub model:     &'static str,   // e.g. "tiny.en" or "tiny" (multilingual)
+    pub language:  &'static str,   // "en" | "nl" | "es" | "auto"
+    pub llm:       bool,
+    pub translate: bool,
+    pub inject:    bool,
+    pub device:    Option<String>, // None → system default
 }
 
 // ── Pure helpers (unit-testable) ──────────────────────────────────────────────
@@ -80,14 +81,15 @@ pub fn is_llm_available() -> bool {
 
 /// Construct a `WizardConfig` from the resolved parts.
 pub fn build_config(
-    mode:     &'static str,
-    model:    &'static str,
-    language: &'static str,
-    llm:      bool,
-    inject:   bool,
-    device:   Option<String>,
+    mode:      &'static str,
+    model:     &'static str,
+    language:  &'static str,
+    llm:       bool,
+    translate: bool,
+    inject:    bool,
+    device:    Option<String>,
 ) -> WizardConfig {
-    WizardConfig { mode, model, language, llm, inject, device }
+    WizardConfig { mode, model, language, llm, translate, inject, device }
 }
 
 // ── Wizard state ──────────────────────────────────────────────────────────────
@@ -104,6 +106,7 @@ struct WizState {
     model_idx:   usize,  // 0=tiny 1=base 2=small
     bool_idx:    usize,  // 0=no   1=yes  (current bool step)
     llm:         bool,
+    translate:   bool,
     inject:      bool,
     has_llm:     bool,
 }
@@ -113,11 +116,24 @@ impl WizState {
         Self {
             step: 0, mic_devices, mic_idx: 0, mic_scroll: 0,
             lang_idx: 0, mode_idx: 0, model_idx: 0, bool_idx: 0,
-            llm: false, inject: false, has_llm,
+            llm: false, translate: false, inject: false, has_llm,
         }
     }
-    // step layout: 0=mic  1=language  2=mode  3=model  4=llm(optional)  last=inject
-    fn steps(&self) -> usize { if self.has_llm { 6 } else { 5 } }
+    // step layout:
+    //   0=mic  1=language  2=mode  3=model
+    //   4=llm (if has_llm)
+    //   5=translate (if has_llm && non-English)
+    //   last=inject
+    fn has_translate_step(&self) -> bool {
+        self.has_llm && self.lang_idx != 0
+    }
+    fn steps(&self) -> usize {
+        match (self.has_llm, self.has_translate_step()) {
+            (true, true)  => 7,
+            (true, false) => 6,
+            (false, _)    => 5,
+        }
+    }
     fn mode_name(&self) -> &'static str {
         if self.mode_idx == 1 { "meeting" } else { "stream" }
     }
@@ -149,26 +165,30 @@ impl WizState {
         }
     }
     fn step_label(&self, s: usize) -> &'static str {
-        match (s, self.has_llm) {
-            (0, _)    => "Microphone",
-            (1, _)    => "Language",
-            (2, _)    => "Mode",
-            (3, _)    => "Whisper model",
-            (4, true) => "LLM polish",
-            _         => "Inject (⌘V)",
+        let has_tr = self.has_translate_step();
+        match s {
+            0 => "Microphone",
+            1 => "Language",
+            2 => "Mode",
+            3 => "Whisper model",
+            4 if self.has_llm          => "LLM polish",
+            5 if has_tr                => "Translate to English",
+            _                          => "Inject (⌘V)",
         }
     }
     fn step_answer(&self, s: usize) -> Option<String> {
         if s >= self.step { return None; }
-        Some(match (s, self.has_llm) {
-            (0, _)    => self.mic_devices.get(self.mic_idx)
-                             .cloned()
-                             .unwrap_or_else(|| "Default".to_string()),
-            (1, _)    => self.lang_display().to_string(),
-            (2, _)    => self.mode_name().to_string(),
-            (3, _)    => self.model_name().to_string(),
-            (4, true) => if self.llm    { "yes".into() } else { "no".into() },
-            _         => if self.inject { "yes".into() } else { "no".into() },
+        let has_tr = self.has_translate_step();
+        Some(match s {
+            0 => self.mic_devices.get(self.mic_idx)
+                     .cloned()
+                     .unwrap_or_else(|| "Default".to_string()),
+            1 => self.lang_display().to_string(),
+            2 => self.mode_name().to_string(),
+            3 => self.model_name().to_string(),
+            4 if self.has_llm => if self.llm       { "yes".into() } else { "no".into() },
+            5 if has_tr       => if self.translate  { "yes".into() } else { "no".into() },
+            _ => if self.inject { "yes".into() } else { "no".into() },
         })
     }
     fn max_cursor(&self) -> usize {
@@ -435,9 +455,11 @@ fn event_loop(
                     3 => {} // model_idx already tracks selection
                     _ => {
                         let yes = state.bool_idx == 1;
-                        match (state.step, state.has_llm) {
-                            (4, true) => state.llm    = yes,
-                            _         => state.inject  = yes,
+                        let has_tr = state.has_translate_step();
+                        match (state.step, state.has_llm, has_tr) {
+                            (4, true, _)    => state.llm       = yes,
+                            (5, true, true) => state.translate = yes,
+                            _               => state.inject    = yes,
                         }
                         state.bool_idx = 0;
                     }
@@ -453,6 +475,7 @@ fn event_loop(
                         state.model_name(),
                         state.lang_code(),
                         state.llm,
+                        state.translate,
                         state.inject,
                         device,
                     )));
@@ -511,7 +534,7 @@ mod tests {
 
     #[test]
     fn build_config_roundtrip() {
-        let cfg = build_config("stream", "tiny.en", "en", false, false, None);
+        let cfg = build_config("stream", "tiny.en", "en", false, false, false, None);
         assert_eq!(cfg.mode,     "stream");
         assert_eq!(cfg.model,    "tiny.en");
         assert_eq!(cfg.language, "en");
@@ -522,14 +545,14 @@ mod tests {
 
     #[test]
     fn build_config_dutch() {
-        let cfg = build_config("stream", "tiny", "nl", false, false, None);
+        let cfg = build_config("stream", "tiny", "nl", false, false, false, None);
         assert_eq!(cfg.language, "nl");
         assert_eq!(cfg.model,    "tiny");
     }
 
     #[test]
     fn build_config_spanish() {
-        let cfg = build_config("meeting", "small", "es", true, true, None);
+        let cfg = build_config("meeting", "small", "es", true, false, true, None);
         assert_eq!(cfg.language, "es");
         assert_eq!(cfg.model,    "small");
         assert!(cfg.llm);
@@ -538,14 +561,14 @@ mod tests {
 
     #[test]
     fn build_config_auto_language() {
-        let cfg = build_config("stream", "base", "auto", false, false, None);
+        let cfg = build_config("stream", "base", "auto", false, false, false, None);
         assert_eq!(cfg.language, "auto");
         assert_eq!(cfg.model,    "base");
     }
 
     #[test]
     fn build_config_all_on() {
-        let cfg = build_config("meeting", "small.en", "en", true, true, None);
+        let cfg = build_config("meeting", "small.en", "en", true, false, true, None);
         assert_eq!(cfg.mode,  "meeting");
         assert_eq!(cfg.model, "small.en");
         assert!(cfg.llm);
@@ -554,7 +577,7 @@ mod tests {
 
     #[test]
     fn wizard_config_derives_clone_and_partialeq() {
-        let a = build_config("stream", "base.en", "en", false, true, None);
+        let a = build_config("stream", "base.en", "en", false, false, true, None);
         assert_eq!(a.clone(), a);
     }
 
