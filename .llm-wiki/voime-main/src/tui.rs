@@ -99,8 +99,6 @@ struct App {
     inject:         Arc<AtomicBool>,
     paused:         Arc<AtomicBool>,
     llm_on:         Arc<AtomicBool>,
-    #[allow(dead_code)]
-    running:        Arc<AtomicBool>,
     wave_frame:     usize,
     model:          String,
     silence_s:      f64,
@@ -116,7 +114,6 @@ impl App {
         inject:     Arc<AtomicBool>,
         paused:     Arc<AtomicBool>,
         llm_on:     Arc<AtomicBool>,
-        running:    Arc<AtomicBool>,
         model:      String,
         silence_ms: u64,
         max_secs:   u64,
@@ -127,7 +124,6 @@ impl App {
             inject,
             paused,
             llm_on,
-            running,
             wave_frame:     0,
             model,
             silence_s:      silence_ms as f64 / 1000.0,
@@ -221,7 +217,7 @@ fn event_loop(
     silence_ms: u64,
     max_secs:   u64,
 ) -> Result<()> {
-    let mut app = App::new(inject, paused, llm_on, running.clone(), model, silence_ms, max_secs);
+    let mut app = App::new(inject, paused, llm_on, model, silence_ms, max_secs);
 
     loop {
         // ── Drain TUI events from audio thread ─────────────────────────────
@@ -282,9 +278,7 @@ fn event_loop(
                 }
 
                 match &app.view {
-                    // ── History overlay keys ───────────────────────────────
-                    View::History { scroll } => {
-                        let hist_scroll = *scroll;
+                    View::History { .. } => {
                         match key.code {
                             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => {
                                 app.view = View::Live;
@@ -303,8 +297,7 @@ fn event_loop(
                                 app.view = View::History { scroll: 0 };
                             }
                             KeyCode::End => {
-                                // we'll clamp in draw; just set large
-                                let _ = hist_scroll;
+                                // clamped to actual line count in draw()
                                 app.view = View::History { scroll: u16::MAX };
                             }
                             _ => {}

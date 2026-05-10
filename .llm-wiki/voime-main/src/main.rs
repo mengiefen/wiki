@@ -497,7 +497,7 @@ fn main() -> Result<()> {
 
                 // Shared flags toggled by the TUI and read by the audio thread.
                 let paused = Arc::new(AtomicBool::new(false));
-                let llm_on = Arc::new(AtomicBool::new(cli.llm));
+                let llm_on = Arc::new(AtomicBool::new(cli.llm || cli.translate));
 
                 let inject2  = Arc::clone(&inject_active);
                 let paused2  = Arc::clone(&paused);
@@ -565,6 +565,77 @@ fn main() -> Result<()> {
 
 // ── Stream loop ───────────────────────────────────────────────────────────────
 
+// ── Shared LLM helper ─────────────────────────────────────────────────────────
+
+/// Run the LLM polish + optional translation pass for one utterance.
+///
+/// Returns `(display_text, translation)` where `display_text` is the polished
+/// form (falls back to `raw_text` on any error or when `llm` is `None`), and
+/// `translation` is `Some(english)` when `translate` is true and the language
+/// requires a multilingual model.
+///
+/// The caller is responsible for pre-filtering `llm` with `llm_on` (i.e. pass
+/// `llm.filter(|_| llm_on.load(…))` from TUI mode; pass `llm` directly in
+/// JSON mode which has no in-session toggle).
+fn apply_llm<'a>(
+    rt:               &tokio::runtime::Runtime,
+    llm:              Option<&voime_llm::client::OpenAiCompatClient>,
+    raw_text:         &'a str,
+    language:         Language,
+    context_hint:     Option<&str>,
+    translate:        bool,
+    polished_buf:     &'a mut String,
+    translation_buf:  &'a mut String,
+) -> (&'a str, Option<&'a str>) {
+    use voime_llm::{
+        polish::{build_polish_messages, PolishLanguage, PolishOptions},
+        provider::LlmProvider,
+        translate::build_translate_messages,
+    };
+
+    let polish_lang = match language {
+        Language::Dutch   => PolishLanguage::Dutch,
+        Language::Spanish => PolishLanguage::Spanish,
+        Language::Auto    => PolishLanguage::Auto,
+        _                 => PolishLanguage::English,
+    };
+
+    // ── Polish ────────────────────────────────────────────────────────────
+    let display: &str = if let Some(client) = llm {
+        if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
+            let mut opts = PolishOptions::default().with_language(polish_lang);
+            if let Some(h) = context_hint { opts = opts.with_context_hint(h); }
+            let msgs = build_polish_messages(raw_text, opts);
+            match rt.block_on(client.complete(msgs)) {
+                Ok(p) => { *polished_buf = p; polished_buf.trim() }
+                Err(_) => raw_text,
+            }
+        } else { raw_text }
+    } else { raw_text };
+
+    // ── Translate ─────────────────────────────────────────────────────────
+    let translation: Option<&str> = if translate
+        && !display.is_empty()
+        && !is_whisper_noise(display)
+        && language.requires_multilingual_model()
+    {
+        if let Some(client) = llm {
+            let tr_lang = match language {
+                Language::Dutch   => PolishLanguage::Dutch,
+                Language::Spanish => PolishLanguage::Spanish,
+                _                 => PolishLanguage::Auto,
+            };
+            let msgs = build_translate_messages(display, tr_lang);
+            match rt.block_on(client.complete(msgs)) {
+                Ok(t) => { *translation_buf = t; Some(translation_buf.trim()) }
+                Err(_) => None,
+            }
+        } else { None }
+    } else { None };
+
+    (display, translation)
+}
+
 // ── JSON stream loop (no TUI — used when --json is set) ──────────────────────
 
 fn stream_loop_json(
@@ -587,6 +658,11 @@ fn stream_loop_json(
     store: &SessionStore,
 ) -> Result<()> {
     let _ = (silence_ms, max_secs); // informational only in JSON mode
+
+    // One Tokio runtime for all LLM calls in this function.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
 
     const VAD_END_SECS: f64 = 2.5;
     const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
@@ -635,58 +711,18 @@ fn stream_loop_json(
                 let raw = strip_whisper_artefacts(r.full_text().trim());
                 let raw_text = raw.trim();
 
-                let polished_buf: String;
-                let text: &str = if let Some(client) = llm {
-                    if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
-                        use voime_llm::{
-                            polish::{build_polish_messages, PolishLanguage, PolishOptions},
-                            provider::LlmProvider,
-                        };
-                        let polish_lang = match language {
-                            Language::Dutch   => PolishLanguage::Dutch,
-                            Language::Spanish => PolishLanguage::Spanish,
-                            Language::Auto    => PolishLanguage::Auto,
-                            _                 => PolishLanguage::English,
-                        };
-                        let mut opts = PolishOptions::default().with_language(polish_lang);
-                        if let Some(h) = llm_context_hint { opts = opts.with_context_hint(h); }
-                        let msgs   = build_polish_messages(raw_text, opts);
-                        let result = tokio::runtime::Runtime::new()
-                            .map(|rt| rt.block_on(client.complete(msgs)));
-                        match result {
-                            Ok(Ok(p)) => { polished_buf = p; polished_buf.trim() }
-                            _         => raw_text,
-                        }
-                    } else { raw_text }
-                } else { raw_text };
-
-                // ── LLM translation to English ────────────────────────────
-                let translation_buf: String;
-                let translation: Option<&str> = if translate
-                    && !text.is_empty()
-                    && !is_whisper_noise(text)
-                    && language.requires_multilingual_model() // i.e. non-English
-                {
-                    if let Some(client) = llm {
-                        use voime_llm::{
-                            polish::PolishLanguage,
-                            provider::LlmProvider,
-                            translate::build_translate_messages,
-                        };
-                        let tr_lang = match language {
-                            Language::Dutch   => PolishLanguage::Dutch,
-                            Language::Spanish => PolishLanguage::Spanish,
-                            _                 => PolishLanguage::Auto,
-                        };
-                        let msgs   = build_translate_messages(text, tr_lang);
-                        let result = tokio::runtime::Runtime::new()
-                            .map(|rt| rt.block_on(client.complete(msgs)));
-                        match result {
-                            Ok(Ok(t)) => { translation_buf = t; Some(translation_buf.trim()) }
-                            _         => None,
-                        }
-                    } else { None }
-                } else { None };
+                let mut polished_buf  = String::new();
+                let mut translation_buf = String::new();
+                let (text, translation) = apply_llm(
+                    &rt,
+                    llm,
+                    raw_text,
+                    language,
+                    llm_context_hint,
+                    translate,
+                    &mut polished_buf,
+                    &mut translation_buf,
+                );
 
                 if inject_active.load(Ordering::SeqCst) && !text.is_empty() && !is_whisper_noise(text) {
                     inject_transcript(text, inject_suffix, inject_delay);
@@ -752,6 +788,11 @@ fn stream_audio(
     store: SessionStore,
 ) -> Result<()> {
     let _ = (silence_ms, max_secs);
+
+    // One Tokio runtime for all LLM calls in this function.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
 
     const VAD_END_SECS: f64 = 2.5;
     const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
@@ -829,58 +870,20 @@ fn stream_audio(
                 let raw = strip_whisper_artefacts(r.full_text().trim());
                 let raw_text = raw.trim();
 
-                let polished_buf: String;
-                let new_text: &str = if let Some(client) = llm.filter(|_| llm_on.load(Ordering::SeqCst)) {
-                    if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
-                        use voime_llm::{
-                            polish::{build_polish_messages, PolishLanguage, PolishOptions},
-                            provider::LlmProvider,
-                        };
-                        let polish_lang = match language {
-                            Language::Dutch   => PolishLanguage::Dutch,
-                            Language::Spanish => PolishLanguage::Spanish,
-                            Language::Auto    => PolishLanguage::Auto,
-                            _                 => PolishLanguage::English,
-                        };
-                        let mut opts = PolishOptions::default().with_language(polish_lang);
-                        if let Some(h) = llm_context_hint { opts = opts.with_context_hint(h); }
-                        let msgs   = build_polish_messages(raw_text, opts);
-                        let result = tokio::runtime::Runtime::new()
-                            .map(|rt| rt.block_on(client.complete(msgs)));
-                        match result {
-                            Ok(Ok(p)) => { polished_buf = p; polished_buf.trim() }
-                            _         => raw_text,
-                        }
-                    } else { raw_text }
-                } else { raw_text };
-
-                // ── LLM translation to English ────────────────────────────
-                let translation_buf: String;
-                let translation: Option<&str> = if translate
-                    && !new_text.is_empty()
-                    && !is_whisper_noise(new_text)
-                    && language.requires_multilingual_model()
-                {
-                    if let Some(client) = llm.filter(|_| llm_on.load(Ordering::SeqCst)) {
-                        use voime_llm::{
-                            polish::PolishLanguage,
-                            provider::LlmProvider,
-                            translate::build_translate_messages,
-                        };
-                        let tr_lang = match language {
-                            Language::Dutch   => PolishLanguage::Dutch,
-                            Language::Spanish => PolishLanguage::Spanish,
-                            _                 => PolishLanguage::Auto,
-                        };
-                        let msgs   = build_translate_messages(new_text, tr_lang);
-                        let result = tokio::runtime::Runtime::new()
-                            .map(|rt| rt.block_on(client.complete(msgs)));
-                        match result {
-                            Ok(Ok(t)) => { translation_buf = t; Some(translation_buf.trim()) }
-                            _         => None,
-                        }
-                    } else { None }
-                } else { None };
+                // Pre-filter llm by llm_on so apply_llm is unaware of the toggle.
+                let llm_gated = llm.filter(|_| llm_on.load(Ordering::SeqCst));
+                let mut polished_buf    = String::new();
+                let mut translation_buf = String::new();
+                let (new_text, translation) = apply_llm(
+                    &rt,
+                    llm_gated,
+                    raw_text,
+                    language,
+                    llm_context_hint,
+                    translate,
+                    &mut polished_buf,
+                    &mut translation_buf,
+                );
 
                 if inject_active.load(Ordering::SeqCst) && !new_text.is_empty() && !is_whisper_noise(new_text) {
                     inject_transcript(new_text, inject_suffix, inject_delay);
