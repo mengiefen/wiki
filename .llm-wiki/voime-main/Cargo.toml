@@ -9,7 +9,7 @@ name = "voime"
 path = "src/main.rs"
 
 [lib]
-name = "cdd_voice"
+name = "voime"
 path = "src/lib.rs"
 
 [dependencies]
@@ -50,6 +50,9 @@ dirs = "6"
 
 # Optional LLM polishing via voime-llm (OpenAI-compatible endpoint)
 voime-llm = { path = "../voime-llm" }
+
+# SQLite persistence for session + utterance log
+rusqlite = { version = "0.39.0", features = ["bundled"] }
 
 # UUIDs for speaker profiles
 uuid = { version = "1", features = ["v4"] }

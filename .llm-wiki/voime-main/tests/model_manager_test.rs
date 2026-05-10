@@ -5,8 +5,8 @@
 /// (actual_download) are marked #[ignore] so they only run manually.
 #[cfg(test)]
 mod model_manager_tests {
-    use cdd_voice::model_manager::{ModelManager, ModelStatus};
-    use cdd_voice::types::{VoiceConfig, WhisperModel};
+    use voime::model_manager::{ModelManager, ModelStatus};
+    use voime::types::{VoiceConfig, WhisperModel};
     use std::fs;
     use tempfile::TempDir;
 

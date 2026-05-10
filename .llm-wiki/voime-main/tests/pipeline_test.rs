@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod pipeline_tests {
     use anyhow::Result;
-    use cdd_voice::{
+    use voime::{
         audio_capture::{AudioSource, CaptureError},
         pipeline::{Pipeline, PipelineConfig, PipelineOutput},
         transcribe::{RawSegment, TranscribeRequest, TranscribeResponse, Transcriber},

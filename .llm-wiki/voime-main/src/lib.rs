@@ -2,6 +2,7 @@ pub mod audio_capture;
 pub mod diarize;
 pub mod model_manager;
 pub mod pipeline;
+pub mod session_store;
 pub mod speaker_store;
 pub mod transcribe;
 pub mod types;

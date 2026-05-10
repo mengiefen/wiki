@@ -48,6 +48,7 @@ pub struct WizardConfig {
     pub model:  &'static str,
     pub llm:    bool,
     pub inject: bool,
+    pub device: Option<String>, // None → system default
 }
 
 // ── Pure helpers (unit-testable) ──────────────────────────────────────────────
@@ -68,28 +69,37 @@ pub fn is_llm_available() -> bool {
 }
 
 /// Construct a `WizardConfig` from the resolved parts.
-pub fn build_config(mode: &'static str, model: &'static str, llm: bool, inject: bool) -> WizardConfig {
-    WizardConfig { mode, model, llm, inject }
+pub fn build_config(mode: &'static str, model: &'static str, llm: bool, inject: bool, device: Option<String>) -> WizardConfig {
+    WizardConfig { mode, model, llm, inject, device }
 }
 
 // ── Wizard state ──────────────────────────────────────────────────────────────
 
+const MAX_MIC_VISIBLE: usize = 5;
+
 struct WizState {
-    step:      usize,  // which question is active
-    mode_idx:  usize,  // 0=stream 1=meeting
-    model_idx: usize,  // 0=tiny 1=base 2=small
-    bool_idx:  usize,  // 0=no   1=yes  (current bool step)
-    llm:       bool,
-    inject:    bool,
-    has_llm:   bool,
+    step:        usize,  // which question is active
+    mic_devices: Vec<String>, // ["Default", device1, device2, ...]
+    mic_idx:     usize,  // selected mic index (0 = Default)
+    mic_scroll:  usize,  // scroll offset for mic list
+    mode_idx:    usize,  // 0=stream 1=meeting
+    model_idx:   usize,  // 0=tiny 1=base 2=small
+    bool_idx:    usize,  // 0=no   1=yes  (current bool step)
+    llm:         bool,
+    inject:      bool,
+    has_llm:     bool,
 }
 
 impl WizState {
-    fn new(has_llm: bool) -> Self {
-        Self { step: 0, mode_idx: 0, model_idx: 0, bool_idx: 0, llm: false, inject: false, has_llm }
+    fn new(has_llm: bool, mic_devices: Vec<String>) -> Self {
+        Self {
+            step: 0, mic_devices, mic_idx: 0, mic_scroll: 0,
+            mode_idx: 0, model_idx: 0, bool_idx: 0,
+            llm: false, inject: false, has_llm,
+        }
     }
-    // step layout:  0=mode  1=model  2=llm(optional)  last=inject
-    fn steps(&self) -> usize { if self.has_llm { 4 } else { 3 } }
+    // step layout: 0=mic  1=mode  2=model  3=llm(optional)  last=inject
+    fn steps(&self) -> usize { if self.has_llm { 5 } else { 4 } }
     fn mode_name(&self) -> &'static str {
         if self.mode_idx == 1 { "meeting" } else { "stream" }
     }
@@ -98,32 +108,38 @@ impl WizState {
     }
     fn step_label(&self, s: usize) -> &'static str {
         match (s, self.has_llm) {
-            (0, _)    => "Mode",
-            (1, _)    => "Whisper model",
-            (2, true) => "LLM polish",
+            (0, _)    => "Microphone",
+            (1, _)    => "Mode",
+            (2, _)    => "Whisper model",
+            (3, true) => "LLM polish",
             _         => "Inject (⌘V)",
         }
     }
     fn step_answer(&self, s: usize) -> Option<String> {
         if s >= self.step { return None; }
         Some(match (s, self.has_llm) {
-            (0, _)    => self.mode_name().to_string(),
-            (1, _)    => self.model_name().to_string(),
-            (2, true) => if self.llm    { "yes".into() } else { "no".into() },
+            (0, _)    => self.mic_devices.get(self.mic_idx)
+                             .cloned()
+                             .unwrap_or_else(|| "Default".to_string()),
+            (1, _)    => self.mode_name().to_string(),
+            (2, _)    => self.model_name().to_string(),
+            (3, true) => if self.llm    { "yes".into() } else { "no".into() },
             _         => if self.inject { "yes".into() } else { "no".into() },
         })
     }
     fn max_cursor(&self) -> usize {
         match self.step {
-            0 => 1,     // stream / meeting
-            1 => 2,     // tiny / base / small
+            0 => self.mic_devices.len().saturating_sub(1),
+            1 => 1,     // stream / meeting
+            2 => 2,     // tiny / base / small
             _ => 1,     // no / yes
         }
     }
     fn cursor(&self) -> usize {
         match self.step {
-            0 => self.mode_idx,
-            1 => self.model_idx,
+            0 => self.mic_idx,
+            1 => self.mode_idx,
+            2 => self.model_idx,
             _ => self.bool_idx,
         }
     }
@@ -203,26 +219,61 @@ fn draw(f: &mut Frame, state: &WizState) {
             ]));
             y += 2;
 
-            let cursor = state.cursor();
-            let opts: &[&str] = match s {
-                0 => &["stream", "meeting"],
-                1 => &["tiny",   "base",   "small"],
-                _ => &["no",     "yes"],
-            };
-
-            for (i, opt) in opts.iter().enumerate() {
-                if i == cursor {
-                    row(f, x, y, w, Line::from(vec![
-                        Span::styled("   ›  ● ", Style::default().fg(CYAN)),
-                        Span::styled(*opt, Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)),
-                    ]));
-                } else {
-                    row(f, x, y, w, Line::from(vec![
-                        Span::styled("      ○ ", Style::default().fg(DIM)),
-                        Span::styled(*opt, Style::default().fg(WHITE)),
-                    ]));
+            if s == 0 {
+                // Mic step: scrollable device list
+                let visible_count = MAX_MIC_VISIBLE.min(state.mic_devices.len());
+                let scroll = state.mic_scroll;
+                for vi in 0..visible_count {
+                    let di = scroll + vi;
+                    let dev = state.mic_devices.get(di).map(|s| s.as_str()).unwrap_or("Default");
+                    if di == state.mic_idx {
+                        row(f, x, y, w, Line::from(vec![
+                            Span::styled("   ›  ● ", Style::default().fg(CYAN)),
+                            Span::styled(dev, Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)),
+                        ]));
+                    } else {
+                        row(f, x, y, w, Line::from(vec![
+                            Span::styled("      ○ ", Style::default().fg(DIM)),
+                            Span::styled(dev, Style::default().fg(WHITE)),
+                        ]));
+                    }
+                    y += 1;
                 }
-                y += 1;
+                if state.mic_devices.len() > MAX_MIC_VISIBLE {
+                    let remaining = state.mic_devices.len()
+                        .saturating_sub(scroll + visible_count);
+                    if remaining > 0 {
+                        row(f, x, y, w, Line::from(vec![
+                            Span::styled(
+                                format!("      ↓ {remaining} more"),
+                                Style::default().fg(DIM),
+                            ),
+                        ]));
+                        y += 1;
+                    }
+                }
+            } else {
+                let opts: &[&str] = match s {
+                    1 => &["stream", "meeting"],
+                    2 => &["tiny",   "base",   "small"],
+                    _ => &["no",     "yes"],
+                };
+
+                let cursor = state.cursor();
+                for (i, opt) in opts.iter().enumerate() {
+                    if i == cursor {
+                        row(f, x, y, w, Line::from(vec![
+                            Span::styled("   ›  ● ", Style::default().fg(CYAN)),
+                            Span::styled(*opt, Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)),
+                        ]));
+                    } else {
+                        row(f, x, y, w, Line::from(vec![
+                            Span::styled("      ○ ", Style::default().fg(DIM)),
+                            Span::styled(*opt, Style::default().fg(WHITE)),
+                        ]));
+                    }
+                    y += 1;
+                }
             }
             y += 1;
         } else {
@@ -265,7 +316,9 @@ fn draw(f: &mut Frame, state: &WizState) {
 
 /// Run the wizard and return the chosen config, or `None` if cancelled.
 pub fn run() -> Result<Option<WizardConfig>> {
-    let mut state = WizState::new(is_llm_available());
+    let mut mic_devices = vec!["Default".to_string()];
+    mic_devices.extend(voime::audio_capture::list_input_device_names());
+    let mut state = WizState::new(is_llm_available(), mic_devices);
 
     enable_raw_mode()?;
     let mut out = std::io::stdout();
@@ -295,15 +348,31 @@ fn event_loop(
 
             KeyCode::Up => {
                 match state.step {
-                    0 => { if state.mode_idx  > 0 { state.mode_idx  -= 1; } }
-                    1 => { if state.model_idx > 0 { state.model_idx -= 1; } }
+                    0 => {
+                        if state.mic_idx > 0 {
+                            state.mic_idx -= 1;
+                            if state.mic_idx < state.mic_scroll {
+                                state.mic_scroll = state.mic_idx;
+                            }
+                        }
+                    }
+                    1 => { if state.mode_idx  > 0 { state.mode_idx  -= 1; } }
+                    2 => { if state.model_idx > 0 { state.model_idx -= 1; } }
                     _ => { if state.bool_idx  > 0 { state.bool_idx  -= 1; } }
                 }
             }
             KeyCode::Down => {
                 match state.step {
-                    0 => { if state.mode_idx  < state.max_cursor() { state.mode_idx  += 1; } }
-                    1 => { if state.model_idx < state.max_cursor() { state.model_idx += 1; } }
+                    0 => {
+                        if state.mic_idx < state.max_cursor() {
+                            state.mic_idx += 1;
+                            if state.mic_idx >= state.mic_scroll + MAX_MIC_VISIBLE {
+                                state.mic_scroll = state.mic_idx + 1 - MAX_MIC_VISIBLE;
+                            }
+                        }
+                    }
+                    1 => { if state.mode_idx  < state.max_cursor() { state.mode_idx  += 1; } }
+                    2 => { if state.model_idx < state.max_cursor() { state.model_idx += 1; } }
                     _ => { if state.bool_idx  < state.max_cursor() { state.bool_idx  += 1; } }
                 }
             }
@@ -311,19 +380,25 @@ fn event_loop(
             KeyCode::Enter => {
                 // commit current step's selection
                 match state.step {
-                    0 => {} // mode_idx already tracks selection
-                    1 => {} // model_idx already tracks selection
+                    0 => {} // mic_idx already tracks selection
+                    1 => {} // mode_idx already tracks selection
+                    2 => {} // model_idx already tracks selection
                     _ => {
                         let yes = state.bool_idx == 1;
                         match (state.step, state.has_llm) {
-                            (2, true) => state.llm    = yes,
+                            (3, true) => state.llm    = yes,
                             _         => state.inject  = yes,
                         }
                         state.bool_idx = 0;
                     }
                 }
                 if state.step + 1 >= state.steps() {
-                    return Ok(Some(build_config(state.mode_name(), state.model_name(), state.llm, state.inject)));
+                    let device = if state.mic_idx == 0 {
+                        None
+                    } else {
+                        state.mic_devices.get(state.mic_idx).cloned()
+                    };
+                    return Ok(Some(build_config(state.mode_name(), state.model_name(), state.llm, state.inject, device)));
                 }
                 state.step += 1;
             }
@@ -367,16 +442,17 @@ mod tests {
 
     #[test]
     fn build_config_roundtrip() {
-        let cfg = build_config("stream", "tiny.en", false, false);
+        let cfg = build_config("stream", "tiny.en", false, false, None);
         assert_eq!(cfg.mode, "stream");
         assert_eq!(cfg.model, "tiny.en");
         assert!(!cfg.llm);
         assert!(!cfg.inject);
+        assert_eq!(cfg.device, None);
     }
 
     #[test]
     fn build_config_all_on() {
-        let cfg = build_config("meeting", "small.en", true, true);
+        let cfg = build_config("meeting", "small.en", true, true, None);
         assert_eq!(cfg.mode, "meeting");
         assert_eq!(cfg.model, "small.en");
         assert!(cfg.llm);
@@ -385,7 +461,7 @@ mod tests {
 
     #[test]
     fn wizard_config_derives_clone_and_partialeq() {
-        let a = build_config("stream", "base.en", false, true);
+        let a = build_config("stream", "base.en", false, true, None);
         assert_eq!(a.clone(), a);
     }
 

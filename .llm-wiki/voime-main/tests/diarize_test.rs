@@ -2,7 +2,7 @@
 /// No audio hardware or ML model required.
 #[cfg(test)]
 mod diarize_tests {
-    use cdd_voice::diarize::{cosine_sim, extract_features, FEATURE_DIM};
+    use voime::diarize::{cosine_sim, extract_features, FEATURE_DIM};
 
     // ── Feature extraction ──────────────────────────────────────────────────
 
@@ -118,8 +118,8 @@ mod diarize_tests {
     // RED: assign_speaker returns None when store is empty.
     #[test]
     fn assign_speaker_empty_store_returns_none() {
-        use cdd_voice::diarize::assign_speaker;
-        use cdd_voice::speaker_store::SpeakerStore;
+        use voime::diarize::assign_speaker;
+        use voime::speaker_store::SpeakerStore;
         use tempfile::TempDir;
 
         let dir = TempDir::new().unwrap();
@@ -132,8 +132,8 @@ mod diarize_tests {
     // RED: assign_speaker returns the matching speaker when similarity exceeds threshold.
     #[test]
     fn assign_speaker_returns_match_above_threshold() {
-        use cdd_voice::diarize::assign_speaker;
-        use cdd_voice::speaker_store::SpeakerStore;
+        use voime::diarize::assign_speaker;
+        use voime::speaker_store::SpeakerStore;
         use tempfile::TempDir;
 
         let dir = TempDir::new().unwrap();
@@ -150,8 +150,8 @@ mod diarize_tests {
     // RED: assign_speaker returns None when best similarity is below threshold.
     #[test]
     fn assign_speaker_none_below_threshold() {
-        use cdd_voice::diarize::assign_speaker;
-        use cdd_voice::speaker_store::SpeakerStore;
+        use voime::diarize::assign_speaker;
+        use voime::speaker_store::SpeakerStore;
         use tempfile::TempDir;
 
         let dir = TempDir::new().unwrap();

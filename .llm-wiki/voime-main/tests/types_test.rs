@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod types_tests {
-    use cdd_voice::types::*;
+    use voime::types::*;
 
     // RED: VoiceSegment must be serializable to/from JSON with all fields preserved.
     #[test]

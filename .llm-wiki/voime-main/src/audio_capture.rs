@@ -7,6 +7,8 @@ pub struct CaptureConfig {
     pub channels: u16,
     /// Window size in milliseconds (default: 32ms → 512 samples @ 16kHz).
     pub window_ms: u32,
+    /// Optional input device name. `None` → system default.
+    pub device_name: Option<String>,
 }
 
 impl Default for CaptureConfig {
@@ -15,6 +17,7 @@ impl Default for CaptureConfig {
             sample_rate: 16000,
             channels: 1,
             window_ms: 32,
+            device_name: None,
         }
     }
 }
@@ -58,6 +61,25 @@ pub trait AudioSource: Send {
 
 // ── cpal microphone source (compiled out during unit tests) ─────────────────
 
+/// Returns the names of all available input devices.
+#[cfg(not(test))]
+pub fn list_input_device_names() -> Vec<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    host.input_devices()
+        .map(|devs| {
+            devs.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Test stub — always returns an empty list.
+#[cfg(test)]
+pub fn list_input_device_names() -> Vec<String> {
+    vec![]
+}
+
 /// Captures microphone audio via cpal, downsizes to mono f32 16kHz windows.
 #[cfg(not(test))]
 pub struct CpalAudioSource {
@@ -68,19 +90,30 @@ pub struct CpalAudioSource {
 
 #[cfg(not(test))]
 impl CpalAudioSource {
-    /// Open the default input device.
+    /// Open the specified (or default) input device.
     ///
     /// Uses the device's native sample rate (e.g. 48 kHz on macOS) and
     /// decimates to 16 kHz before yielding windows, so callers always see
     /// 16 kHz mono f32 audio regardless of hardware.
-    pub fn open(_config: CaptureConfig) -> anyhow::Result<Self> {
+    pub fn open(config: CaptureConfig) -> anyhow::Result<Self> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         use cpal::StreamConfig;
 
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| anyhow::anyhow!("no default input device"))?;
+        let device = if let Some(ref name) = config.device_name {
+            host.input_devices()?
+                .find(|d| {
+                    d.description()
+                        .ok()
+                        .as_ref()
+                        .map(|desc| desc.name())
+                        == Some(name.as_str())
+                })
+                .ok_or_else(|| anyhow::anyhow!("input device not found: {name}"))?
+        } else {
+            host.default_input_device()
+                .ok_or_else(|| anyhow::anyhow!("no default input device"))?
+        };
 
         // Query native config — avoids "unsupported configuration" errors.
         let native = device
@@ -145,6 +178,7 @@ impl CpalAudioSource {
             sample_rate: TARGET_RATE,
             channels: 1,
             window_ms: 32,
+            device_name: config.device_name.clone(),
         };
         Ok(Self {
             receiver: rx,

@@ -2,7 +2,7 @@
 /// Actual whisper inference is gated behind #[ignore] (requires model file).
 #[cfg(test)]
 mod transcribe_tests {
-    use cdd_voice::transcribe::{
+    use voime::transcribe::{
         merge_segment_text, RawSegment, TranscribeRequest, TranscribeResponse, Transcriber,
     };
 

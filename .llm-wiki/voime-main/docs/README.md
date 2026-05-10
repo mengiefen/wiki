@@ -389,7 +389,7 @@ cargo test -- --nocapture
 
 ### Adding tests
 
-Each test file imports only from `cdd_voice::` public API. For new hardware-
+Each test file imports only from `voime::` public API. For new hardware-
 dependent types, follow the `cfg(not(test))` / trait pattern:
 
 ```rust

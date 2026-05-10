@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 mod tui;
 mod wizard;
 
-use cdd_voice::{
+use voime::{
     audio_capture::{AudioSource, CaptureConfig, CaptureError, CpalAudioSource},
     diarize::assign_speaker,
     model_manager::ModelManager,
     pipeline::PipelineOutput,
+    session_store::SessionStore,
     speaker_store::SpeakerStore,
     transcribe::{TranscribeRequest, TranscribeResponse, Transcriber, WhisperTranscriber},
     types::{VoiceConfig, VoiceSegment, WhisperModel},
@@ -174,6 +175,11 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     transcribe: Option<std::path::PathBuf>,
 
+    /// Name of the input device to use (e.g. "MacBook Pro Microphone").
+    /// Defaults to the system default input device.
+    #[arg(long, value_name = "NAME")]
+    mic: Option<String>,
+
     // ── LLM polishing (optional) ───────────────────────────────────────────
     /// Enable LLM transcript polishing after each Whisper utterance.
     #[arg(long)]
@@ -221,6 +227,7 @@ fn main() -> Result<()> {
     // Matches the Vite/create-next-app experience: arrow-key prompts guide the
     // user through model, LLM polish, and inject settings.
     let mut cli = Cli::parse();
+    let mut mic_device: Option<String> = cli.mic.clone();
     if std::env::args().len() == 1 {
         match wizard::run()? {
             None => {
@@ -236,6 +243,7 @@ fn main() -> Result<()> {
                 };
                 cli.llm    = wz.llm;
                 cli.inject = wz.inject;
+                mic_device = wz.device;
             }
         }
     }
@@ -305,10 +313,10 @@ fn main() -> Result<()> {
             "Recording 10s for  {}…",
             name.as_str().pi_yellow().bold()
         ));
-        let mut src = CpalAudioSource::open(CaptureConfig::default())?;
+        let mut src = CpalAudioSource::open(CaptureConfig { device_name: mic_device.clone(), ..CaptureConfig::default() })?;
         let buf = capture_n_seconds(&mut src, 10)?;
         sp.finish_and_clear();
-        let features = cdd_voice::diarize::extract_features(&buf);
+        let features = voime::diarize::extract_features(&buf);
         let mut store = SpeakerStore::new(config.speakers_dir.clone());
         let id = store.enroll(&name, vec![features])?;
         pi_ok(&format!(
@@ -376,7 +384,7 @@ fn main() -> Result<()> {
 
     // Open mic + VAD ONCE
     let sp = pi_spinner("Opening microphone…");
-    let mut source = CpalAudioSource::open(CaptureConfig::default())?;
+    let mut source = CpalAudioSource::open(CaptureConfig { device_name: mic_device.clone(), ..CaptureConfig::default() })?;
     let vad = SherpaVad::new(&config.silero_vad_path(), 16_000)?;
     sp.finish_and_clear();
     pi_ok(&format!(
@@ -396,6 +404,18 @@ fn main() -> Result<()> {
         pi_ok("Speaker diarization  active");
     }
     println!();
+
+    // ── Session store (SQLite persistence) ────────────────────────────────────
+    let model_for_store = match &cli.model {
+        ModelArg::TinyEn  => "tiny.en",
+        ModelArg::BaseEn  => "base.en",
+        ModelArg::SmallEn => "small.en",
+    };
+    let mode_for_store = match &cli.mode {
+        ModeArg::Stream  => "stream",
+        ModeArg::Meeting => "meeting",
+    };
+    let store = SessionStore::open(model_for_store, mode_for_store, cli.llm)?;
 
     // Mode dispatch
     match cli.mode {
@@ -417,6 +437,7 @@ fn main() -> Result<()> {
                     inject_active,
                     cli.inject_delay,
                     &cli.inject_suffix,
+                    &store,
                 )?;
             } else {
                 // Ratatui TUI mode — audio on background thread, TUI on main.
@@ -446,6 +467,7 @@ fn main() -> Result<()> {
                             cli.inject_delay,
                             &cli.inject_suffix,
                             tui_tx,
+                            store,
                         )
                     });
                     tui::run_live(
@@ -499,6 +521,7 @@ fn stream_loop_json(
     inject_active: Arc<AtomicBool>,
     inject_delay: u64,
     inject_suffix: &str,
+    store: &SessionStore,
 ) -> Result<()> {
     let _ = (silence_ms, max_secs); // informational only in JSON mode
 
@@ -536,7 +559,7 @@ fn stream_loop_json(
         }
 
         let speaker: Option<String> = speakers.and_then(|store| {
-            use cdd_voice::diarize::extract_features;
+            use voime::diarize::extract_features;
             assign_speaker(&extract_features(&buf), store, spk_thresh).unwrap_or(None)
         });
         let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
@@ -575,6 +598,25 @@ fn stream_loop_json(
                 let mut out = to_pipeline_output(r);
                 out.speaker = speaker.clone();
                 for seg in &mut out.segments { seg.speaker = speaker.clone(); }
+
+                // ── persist utterance ─────────────────────────────────────
+                let avg_conf: f32 = if out.segments.is_empty() {
+                    0.0
+                } else {
+                    out.segments.iter().map(|s| s.confidence).sum::<f32>()
+                        / out.segments.len() as f32
+                };
+                let polished_to_store: Option<&str> =
+                    if llm.is_some() && text != raw_text { Some(text) } else { None };
+                let _ = store.insert_utterance(
+                    raw_text,
+                    polished_to_store,
+                    speaker.as_deref(),
+                    0,
+                    0,
+                    avg_conf,
+                );
+
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
 
                 let _ = utt_idx; // silence unused warning in JSON path
@@ -605,6 +647,7 @@ fn stream_audio(
     inject_delay: u64,
     inject_suffix: &str,
     tx: std::sync::mpsc::Sender<tui::TuiEvent>,
+    store: SessionStore,
 ) -> Result<()> {
     let _ = (silence_ms, max_secs);
 
@@ -665,7 +708,7 @@ fn stream_audio(
         let _ = tx.send(tui::TuiEvent::Transcribing);
 
         let speaker: Option<String> = speakers.and_then(|store| {
-            use cdd_voice::diarize::extract_features;
+            use voime::diarize::extract_features;
             assign_speaker(&extract_features(&buf), store, spk_thresh).unwrap_or(None)
         });
         let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
@@ -710,6 +753,18 @@ fn stream_audio(
                     };
                     let start_ms = r.segments.first().map_or(0, |s| s.start_ms);
                     let end_ms   = r.segments.last().map_or(r.duration_ms, |s| s.end_ms);
+
+                    // ── persist utterance ─────────────────────────────────
+                    let polished_to_store: Option<&str> =
+                        if llm.is_some() && new_text != raw_text { Some(new_text) } else { None };
+                    let _ = store.insert_utterance(
+                        raw_text,
+                        polished_to_store,
+                        speaker.as_deref(),
+                        start_ms,
+                        end_ms,
+                        avg_conf,
+                    );
 
                     let utt = tui::Utterance {
                         idx:      utt_idx,
@@ -968,7 +1023,7 @@ fn meeting_loop(
             };
             // Identify speaker for this chunk.
             let chunk_speaker: Option<String> = speakers.and_then(|store| {
-                use cdd_voice::diarize::extract_features;
+                use voime::diarize::extract_features;
                 let features = extract_features(&buf[chunk_start..chunk_end]);
                 assign_speaker(&features, store, spk_thresh).unwrap_or(None)
             });

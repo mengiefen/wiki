@@ -2,7 +2,7 @@
 /// No audio hardware required.
 #[cfg(test)]
 mod vad_tests {
-    use cdd_voice::vad::{SilenceGate, VadEvent, VadProcessor};
+    use voime::vad::{SilenceGate, VadEvent, VadProcessor};
 
     // ── SilenceGate (pure logic) ────────────────────────────────────────────
 

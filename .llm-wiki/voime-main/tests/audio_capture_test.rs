@@ -2,7 +2,7 @@
 /// No hardware required; tests use MockAudioSource.
 #[cfg(test)]
 mod audio_capture_tests {
-    use cdd_voice::audio_capture::{AudioSource, CaptureConfig, CaptureError};
+    use voime::audio_capture::{AudioSource, CaptureConfig, CaptureError};
 
     // ── CaptureConfig ───────────────────────────────────────────────────────
 
@@ -21,6 +21,7 @@ mod audio_capture_tests {
             sample_rate: 16000,
             channels: 1,
             window_ms: 32,
+            device_name: None,
         };
         assert_eq!(cfg.window_size_samples(), 512);
     }
