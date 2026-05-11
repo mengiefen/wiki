@@ -7,3 +7,4 @@ knowledge/log.md
 knowledge/qa/
 *.sh
 .llm-wiki-session.db
+target/

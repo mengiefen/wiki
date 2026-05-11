@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "voime-main",
+    "voime-llm",
+    "voime-api",
+]
+resolver = "2"

@@ -12,11 +12,11 @@ path = "src/lib.rs"
 # OpenAI-compatible REST client — works with Ollama and llama.cpp unchanged.
 # Ollama:    base_url = "http://localhost:11434/v1", api_key = "ollama"
 # llama.cpp: base_url = "http://localhost:8080/v1",  api_key = "no-key"
-async-openai = { version = "0.34", features = ["chat-completion"] }
+async-openai = { version = "0.38", features = ["chat-completion"] }
 
 # reqwest is re-exported by async-openai; declare it directly so we can
 # set per-client timeouts without depending on internal crate structure.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 # Async runtime
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }

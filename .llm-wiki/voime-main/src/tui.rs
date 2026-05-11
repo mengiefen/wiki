@@ -20,12 +20,13 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use arboard::Clipboard;
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame, Terminal,
 };
 
@@ -88,25 +89,27 @@ enum View {
     /// Normal live-transcription view.
     Live,
     /// History overlay (full-screen popup over the live view).
-    History { scroll: u16 },
+    History { scroll: usize },
 }
 
 // ── App state ─────────────────────────────────────────────────────────────────
 
 struct App {
-    utterances:     Vec<Utterance>,
-    scroll:         u16,
-    inject:         Arc<AtomicBool>,
-    paused:         Arc<AtomicBool>,
-    llm_on:         Arc<AtomicBool>,
-    wave_frame:     usize,
-    model:          String,
-    silence_s:      f64,
-    max_secs:       u64,
-    recording:      bool,
-    transcribing:   bool,
-    card_opened_at: Option<std::time::Instant>,
-    view:           View,
+    utterances:      Vec<Utterance>,
+    scroll:          usize,
+    inject:          Arc<AtomicBool>,
+    paused:          Arc<AtomicBool>,
+    llm_on:          Arc<AtomicBool>,
+    wave_frame:      usize,
+    model:           String,
+    silence_s:       f64,
+    max_secs:        u64,
+    recording:       bool,
+    transcribing:    bool,
+    card_opened_at:  Option<std::time::Instant>,
+    view:            View,
+    copy_feedback:   Option<std::time::Instant>,
+    hist_page_height: usize,
 }
 
 impl App {
@@ -119,19 +122,21 @@ impl App {
         max_secs:   u64,
     ) -> Self {
         Self {
-            utterances:     Vec::new(),
-            scroll:         0,
+            utterances:       Vec::new(),
+            scroll:           0,
             inject,
             paused,
             llm_on,
-            wave_frame:     0,
+            wave_frame:       0,
             model,
-            silence_s:      silence_ms as f64 / 1000.0,
+            silence_s:        silence_ms as f64 / 1000.0,
             max_secs,
-            recording:      false,
-            transcribing:   false,
-            card_opened_at: None,
-            view:           View::Live,
+            recording:        false,
+            transcribing:     false,
+            card_opened_at:   None,
+            view:             View::Live,
+            copy_feedback:    None,
+            hist_page_height: 20,
         }
     }
 
@@ -259,7 +264,7 @@ fn event_loop(
             .map(|s| s.width as usize)
             .unwrap_or(80);
         let lines    = build_lines(&app.utterances, app.recording, app.transcribing, tw);
-        let n_lines  = lines.len() as u16;
+        let n_lines  = lines.len();
 
         // Auto-scroll to bottom when a new utterance arrives (only in live view).
         if got_new {
@@ -268,7 +273,7 @@ fn event_loop(
             }
         }
 
-        terminal.draw(|f| draw(f, &app, &lines))?;
+        terminal.draw(|f| draw(f, &mut app, &lines))?;
 
         // ── Poll key events with 100 ms tick ───────────────────────────────
         if event::poll(Duration::from_millis(100))? {
@@ -277,35 +282,41 @@ fn event_loop(
                     continue;
                 }
 
-                match &app.view {
-                    View::History { .. } => {
-                        match key.code {
+                if matches!(app.view, View::History { .. }) {
+                        // ── History overlay keys ───────────────────────────
+                        // Extract scroll so there is no borrow overlap.
+                        let cur_scroll = if let View::History { scroll } = app.view { scroll } else { 0 };
+                        let page = app.hist_page_height;
+                        let new_scroll: Option<usize> = match key.code {
                             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => {
                                 app.view = View::Live;
+                                None
                             }
-                            KeyCode::Up => {
-                                if let View::History { ref mut scroll } = app.view {
-                                    *scroll = scroll.saturating_sub(1);
-                                }
+                            KeyCode::Up   | KeyCode::Char('k') => Some(cur_scroll.saturating_sub(1)),
+                            KeyCode::Down | KeyCode::Char('j') => Some(cur_scroll.saturating_add(1)),
+                            KeyCode::PageUp   => Some(cur_scroll.saturating_sub(page)),
+                            KeyCode::PageDown => Some(cur_scroll.saturating_add(page)),
+                            KeyCode::Home | KeyCode::Char('g') => Some(0),
+                            KeyCode::End  | KeyCode::Char('G') => Some(usize::MAX),
+                            KeyCode::Char('y') => {
+                                let text = history_plain_text(&app.utterances);
+                                if let Ok(mut cb) = Clipboard::new() { let _ = cb.set_text(text); }
+                                app.copy_feedback = Some(std::time::Instant::now());
+                                None
                             }
-                            KeyCode::Down => {
-                                if let View::History { ref mut scroll } = app.view {
-                                    *scroll = scroll.saturating_add(1);
-                                }
+                            KeyCode::Char('Y') => {
+                                let text = history_formatted_text(&app.utterances);
+                                if let Ok(mut cb) = Clipboard::new() { let _ = cb.set_text(text); }
+                                app.copy_feedback = Some(std::time::Instant::now());
+                                None
                             }
-                            KeyCode::Home => {
-                                app.view = View::History { scroll: 0 };
-                            }
-                            KeyCode::End => {
-                                // clamped to actual line count in draw()
-                                app.view = View::History { scroll: u16::MAX };
-                            }
-                            _ => {}
+                            _ => None,
+                        };
+                        if let Some(s) = new_scroll {
+                            app.view = View::History { scroll: s };
                         }
-                    }
-
-                    // ── Live view keys ─────────────────────────────────────
-                    View::Live => {
+                    } else {
+                        // ── Live view keys ─────────────────────────────────────
                         match key.code {
                             KeyCode::Char('q') => {
                                 running.store(false, Ordering::SeqCst);
@@ -338,7 +349,7 @@ fn event_loop(
                             }
                             // history overlay
                             KeyCode::Char('h') => {
-                                app.view = View::History { scroll: u16::MAX };
+                                app.view = View::History { scroll: usize::MAX };
                             }
                             // scroll live transcript
                             KeyCode::Up   => { app.scroll = app.scroll.saturating_sub(1); }
@@ -348,7 +359,6 @@ fn event_loop(
                             _ => {}
                         }
                     }
-                }
             }
         }
 
@@ -593,6 +603,35 @@ fn build_history_lines(utterances: &[Utterance], inner_w: usize) -> Vec<Line<'st
     out
 }
 
+// ── Clipboard helpers ─────────────────────────────────────────────────────────
+
+/// All utterance texts joined by newlines — for a quick plain-text copy.
+fn history_plain_text(utterances: &[Utterance]) -> String {
+    utterances
+        .iter()
+        .map(|u| u.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Each utterance as `[0.0s–2.3s] Speaker: text` lines — for a rich copy.
+fn history_formatted_text(utterances: &[Utterance]) -> String {
+    utterances
+        .iter()
+        .map(|u| {
+            let spk = u.speaker.as_deref().unwrap_or("?");
+            format!(
+                "[{:.1}s\u{2013}{:.1}s] {}: {}",
+                u.start_ms as f64 / 1000.0,
+                u.end_ms   as f64 / 1000.0,
+                spk,
+                u.text,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ── Centering helper ──────────────────────────────────────────────────────────
 
 /// Returns a [`Rect`] centered inside `r` with the given percentage dimensions.
@@ -619,7 +658,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
 
-fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
+fn draw(f: &mut Frame, app: &mut App, lines: &[Line<'static>]) {
     let area      = f.area();
     let inj_on    = app.inject.load(Ordering::SeqCst);
     let is_paused = app.paused.load(Ordering::SeqCst);
@@ -682,12 +721,12 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
     f.render_widget(Paragraph::new(vec![info_row, rule_row]), chunks[0]);
 
     // ── Body (scrollable transcript) ───────────────────────────────────────
-    let body_h = chunks[1].height as u16;
-    let total  = lines.len() as u16;
-    let max_sc = total.saturating_sub(body_h);
-    let scroll = app.scroll.min(max_sc);
+    let body_h  = chunks[1].height as usize;
+    let total   = lines.len();
+    let max_sc  = total.saturating_sub(body_h);
+    let scroll  = app.scroll.min(max_sc);
     f.render_widget(
-        Paragraph::new(lines.to_vec()).scroll((scroll, 0)),
+        Paragraph::new(lines.to_vec()).scroll((scroll.min(u16::MAX as usize) as u16, 0)),
         chunks[1],
     );
 
@@ -706,34 +745,24 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
     ]));
     f.render_widget(status, chunks[2]);
 
-    // ── Hint bar (context-sensitive) ───────────────────────────────────────
-    let hints = match &app.view {
-        View::History { .. } => Paragraph::new(Line::from(vec![
-            Span::styled("  ",             Style::default()),
-            Span::styled("↑↓",            Style::default().fg(CYAN)),
-            Span::styled(" scroll",       Style::default().fg(DIM)),
-            Span::styled("  ·  ",         Style::default().fg(DIM)),
-            Span::styled("esc",           Style::default().fg(CYAN)),
-            Span::styled(" close",        Style::default().fg(DIM)),
-        ])),
-        View::Live => Paragraph::new(Line::from(vec![
-            Span::styled("  ",             Style::default()),
-            Span::styled("↑↓",            Style::default().fg(CYAN)),
-            Span::styled(" scroll  ",     Style::default().fg(DIM)),
-            Span::styled("i",             Style::default().fg(CYAN)),
-            Span::styled(" inject  ",     Style::default().fg(DIM)),
-            Span::styled("l",             Style::default().fg(CYAN)),
-            Span::styled(" llm  ",        Style::default().fg(DIM)),
-            Span::styled("p",             Style::default().fg(CYAN)),
-            Span::styled("/",             Style::default().fg(DIM)),
-            Span::styled("r",             Style::default().fg(CYAN)),
-            Span::styled(" pause/resume  ", Style::default().fg(DIM)),
-            Span::styled("h",             Style::default().fg(CYAN)),
-            Span::styled(" history  ",    Style::default().fg(DIM)),
-            Span::styled("q",             Style::default().fg(CYAN)),
-            Span::styled(" quit",         Style::default().fg(DIM)),
-        ])),
-    };
+    // ── Hint bar — live view only (history hints live inside the popup) ───────
+    let hints = Paragraph::new(Line::from(vec![
+        Span::styled("  ",             Style::default()),
+        Span::styled("↑↓",            Style::default().fg(CYAN)),
+        Span::styled(" scroll  ",     Style::default().fg(DIM)),
+        Span::styled("i",             Style::default().fg(CYAN)),
+        Span::styled(" inject  ",     Style::default().fg(DIM)),
+        Span::styled("l",             Style::default().fg(CYAN)),
+        Span::styled(" llm  ",        Style::default().fg(DIM)),
+        Span::styled("p",             Style::default().fg(CYAN)),
+        Span::styled("/",             Style::default().fg(DIM)),
+        Span::styled("r",             Style::default().fg(CYAN)),
+        Span::styled(" pause/resume  ", Style::default().fg(DIM)),
+        Span::styled("h",             Style::default().fg(CYAN)),
+        Span::styled(" history  ",    Style::default().fg(DIM)),
+        Span::styled("q",             Style::default().fg(CYAN)),
+        Span::styled(" quit",         Style::default().fg(DIM)),
+    ]));
     f.render_widget(hints, chunks[3]);
 
     // ── History overlay ────────────────────────────────────────────────────
@@ -756,19 +785,79 @@ fn draw(f: &mut Frame, app: &App, lines: &[Line<'static>]) {
         let inner = block.inner(popup_area);
         f.render_widget(block, popup_area);
 
-        // 3. Build and render scrollable history lines inside the block.
-        let inner_w = inner.width as usize;
+        // 3. Split inner area: [content | footer(1 row)]
+        let inner_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
+        let content_area = inner_chunks[0];
+        let footer_area  = inner_chunks[1];
+
+        // 4. Build scrollable history lines.
+        //    Reserve 1 column on the right for the scrollbar track.
+        let inner_w   = content_area.width.saturating_sub(1) as usize;
         let hist_lines = build_history_lines(&app.utterances, inner_w);
-        let hist_total = hist_lines.len() as u16;
-        let hist_body  = inner.height;
+        let hist_total = hist_lines.len();
+        let hist_body  = content_area.height as usize;
         let max_hist   = hist_total.saturating_sub(hist_body);
         let clamped    = hist_scroll.min(max_hist);
 
+        // Store page height for PageUp / PageDown next tick.
+        // Store page height AND write the clamped scroll back so key handlers
+        // always read the real display position (not a stale usize::MAX sentinel).
+        app.hist_page_height = hist_body.saturating_sub(1).max(1);
+        app.view = View::History { scroll: clamped };
+
+        // 5. Render paragraph (narrowed by 1 col for scrollbar).
+        let para_area = Rect {
+            width: content_area.width.saturating_sub(1),
+            ..content_area
+        };
         f.render_widget(
             Paragraph::new(hist_lines)
-                .scroll((clamped, 0))
+                .scroll((clamped.min(u16::MAX as usize) as u16, 0))
                 .style(Style::default().bg(HIST_BG)),
-            inner,
+            para_area,
+        );
+
+        // 6. Render vertical scrollbar.
+        let mut sb_state = ScrollbarState::new(max_hist).position(clamped);
+        f.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .style(Style::default().fg(DIM)),
+            content_area,
+            &mut sb_state,
+        );
+
+        // 7. Footer row: copy-feedback toast OR key hints — always visible.
+        let show_toast = app
+            .copy_feedback
+            .map_or(false, |t| t.elapsed() < std::time::Duration::from_secs(2));
+        let footer_line = if show_toast {
+            Line::from(Span::styled(
+                "  ✓ Copied!",
+                Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Line::from(vec![
+                Span::styled(" ",        Style::default()),
+                Span::styled("j/k ↑↓",  Style::default().fg(CYAN)),
+                Span::styled(" scroll  ", Style::default().fg(DIM)),
+                Span::styled("PgUp/Dn",  Style::default().fg(CYAN)),
+                Span::styled(" page  ",  Style::default().fg(DIM)),
+                Span::styled("g/G",      Style::default().fg(CYAN)),
+                Span::styled(" top/bot  ", Style::default().fg(DIM)),
+                Span::styled("y",        Style::default().fg(CYAN)),
+                Span::styled("/",        Style::default().fg(DIM)),
+                Span::styled("Y",        Style::default().fg(CYAN)),
+                Span::styled(" copy  ",  Style::default().fg(DIM)),
+                Span::styled("esc",      Style::default().fg(CYAN)),
+                Span::styled(" close",   Style::default().fg(DIM)),
+            ])
+        };
+        f.render_widget(
+            Paragraph::new(footer_line).style(Style::default().bg(HIST_BG)),
+            footer_area,
         );
     }
 }

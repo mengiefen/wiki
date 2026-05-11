@@ -20,9 +20,35 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 // ── Public types ──────────────────────────────────────────────────────────────
+
+/// A row from the `sessions` table (for read-only list endpoints).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub id:          i64,
+    pub started_at:  String,
+    pub model:       String,
+    pub mode:        String,
+    pub llm_enabled: bool,
+}
+
+/// A row from the `utterances` table (for read-only list endpoints).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UtteranceRow {
+    pub id:               i64,
+    pub session_id:       i64,
+    pub recorded_at:      String,
+    pub raw_text:         String,
+    pub polished_text:    Option<String>,
+    pub speaker:          Option<String>,
+    pub translation_text: Option<String>,
+    pub start_ms:         i64,
+    pub end_ms:           i64,
+    pub confidence:       f64,
+}
 
 /// Opened session handle.  One instance per program run.
 pub struct SessionStore {
@@ -82,6 +108,16 @@ impl SessionStore {
         .context("insert utterance")?;
         Ok(())
     }
+
+    /// List all sessions ordered by `started_at` descending (newest first).
+    pub fn list_sessions(&self) -> Result<Vec<SessionRow>> {
+        list_sessions_conn(&self.conn)
+    }
+
+    /// Return all utterances for `session_id`, ordered by `start_ms` ascending.
+    pub fn get_utterances(&self, session_id: i64) -> Result<Vec<UtteranceRow>> {
+        get_utterances_conn(&self.conn, session_id)
+    }
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -98,7 +134,7 @@ fn db_path() -> Result<PathBuf> {
 
 /// Open (or create) the DB at an explicit path.  Used by production code via
 /// `open()` and directly by tests for hermetic temp-dir isolation.
-pub(crate) fn open_at(path: &Path, model: &str, mode: &str, llm_enabled: bool) -> Result<SessionStore> {
+pub fn open_at(path: &Path, model: &str, mode: &str, llm_enabled: bool) -> Result<SessionStore> {
     let conn = Connection::open(path)
         .with_context(|| format!("open sqlite at {}", path.display()))?;
 
@@ -156,6 +192,73 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
 
     Ok(())
+}
+
+// ── Read-only helpers (no session row created) ─────────────────────────────────
+
+/// Return the default XDG database path (`~/.local/share/voime/voime.db`).
+/// Callers can pass this to [`list_sessions_at`] and [`get_utterances_at`].
+pub fn default_db_path() -> Result<PathBuf> {
+    db_path()
+}
+
+/// List all sessions from the DB at `path` without opening a write session.
+pub fn list_sessions_at(path: &Path) -> Result<Vec<SessionRow>> {
+    let conn = Connection::open(path)
+        .with_context(|| format!("open sqlite (read) at {}", path.display()))?;
+    list_sessions_conn(&conn)
+}
+
+/// Return all utterances for `session_id` from the DB at `path`.
+pub fn get_utterances_at(path: &Path, session_id: i64) -> Result<Vec<UtteranceRow>> {
+    let conn = Connection::open(path)
+        .with_context(|| format!("open sqlite (read) at {}", path.display()))?;
+    get_utterances_conn(&conn, session_id)
+}
+
+fn list_sessions_conn(conn: &Connection) -> Result<Vec<SessionRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, started_at, model, mode, llm_enabled
+           FROM sessions
+          ORDER BY started_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(SessionRow {
+            id:          r.get(0)?,
+            started_at:  r.get(1)?,
+            model:       r.get(2)?,
+            mode:        r.get(3)?,
+            llm_enabled: r.get::<_, i64>(4)? != 0,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .context("list sessions")
+}
+
+fn get_utterances_conn(conn: &Connection, session_id: i64) -> Result<Vec<UtteranceRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, session_id, recorded_at, raw_text, polished_text,
+                speaker, translation_text, start_ms, end_ms, confidence
+           FROM utterances
+          WHERE session_id = ?1
+          ORDER BY start_ms ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |r| {
+        Ok(UtteranceRow {
+            id:               r.get(0)?,
+            session_id:       r.get(1)?,
+            recorded_at:      r.get(2)?,
+            raw_text:         r.get(3)?,
+            polished_text:    r.get(4)?,
+            speaker:          r.get(5)?,
+            translation_text: r.get(6)?,
+            start_ms:         r.get(7)?,
+            end_ms:           r.get(8)?,
+            confidence:       r.get(9)?,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .context("get utterances")
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

@@ -1,0 +1,71 @@
+[package]
+name = "voime-api"
+version = "0.1.0"
+edition = "2021"
+description = "REST + WebSocket API server exposing all voime features over HTTP"
+
+[[bin]]
+name = "voime-api"
+path = "src/main.rs"
+
+[lib]
+name = "voime_api"
+path = "src/lib.rs"
+
+[dependencies]
+# HTTP framework — macro-free routing, Tower-native, tokio-native
+axum        = { version = "0.8", features = ["ws", "multipart"] }
+# CORS + request-tracing middleware
+tower-http  = { version = "0.6", features = ["cors", "trace"] }
+tower       = "0.5"
+# Async runtime
+tokio       = { version = "1", features = ["full"] }
+
+# Serialization
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+
+# Error handling
+anyhow      = "1"
+thiserror   = "2"
+
+# UUIDs for live-session tokens
+uuid        = { version = "1", features = ["v4", "serde"] }
+
+# Lock-free concurrent map for live sessions
+dashmap     = "6"
+
+# WAV decode for POST /transcribe
+hound       = "3"
+
+# CLI arg parsing
+clap        = { version = "4", features = ["derive"] }
+
+# Timestamps
+chrono      = { version = "0.4", features = ["serde"] }
+
+# Timing-safe byte comparison (RFC 6750 bearer-token auth)
+subtle      = "2"
+
+# Structured logging
+tracing             = "0.1"
+tracing-subscriber  = { version = "0.3", features = ["env-filter"] }
+
+# Audio device enumeration
+cpal        = "0.17"
+
+# Voice activity detection (VAD thread in stream mode)
+sherpa-onnx = "1.10"
+
+# XDG-compliant paths (~/.local/share, ~/.config)
+dirs        = "6"
+
+# voime domain crates
+voime     = { path = "../voime-main" }
+voime-llm = { path = "../voime-llm" }
+
+[dev-dependencies]
+tempfile       = "3"
+tower          = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio          = { version = "1", features = ["full"] }

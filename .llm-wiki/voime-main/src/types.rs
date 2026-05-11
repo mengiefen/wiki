@@ -179,7 +179,7 @@ impl Language {
 
 // ── WhisperModel ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhisperModel {
     // ── English-only (smaller, more accurate for EN) ──
     TinyEn,
