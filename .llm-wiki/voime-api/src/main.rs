@@ -26,7 +26,7 @@ use voime::{
     session_store::default_db_path,
     speaker_store::SpeakerStore,
     transcribe::WhisperTranscriber,
-    types::{Language, VoiceConfig, WhisperModel},
+    types::{DiarizeConfig, Language, VoiceConfig, WhisperModel},
 };
 use voime_llm::types::ProviderConfig;
 
@@ -63,6 +63,12 @@ struct Args {
     /// Directory where speaker profiles are stored (default: ~/.config/cdd-desk/speakers).
     #[arg(long)]
     speakers_dir: Option<PathBuf>,
+
+    /// Path to the speaker embedding ONNX model (e.g. nemo_en_speakerverification_speakernet.onnx).
+    /// Defaults to `<models-dir>/nemo_en_speakerverification_speakernet.onnx`.
+    /// Omit or leave missing to run without real-time speaker identification.
+    #[arg(long)]
+    embedding_model: Option<PathBuf>,
 
     /// Milliseconds of trailing silence that end a VAD segment.
     #[arg(long, default_value_t = 2000)]
@@ -109,15 +115,35 @@ async fn run() -> anyhow::Result<()> {
         .speakers_dir
         .unwrap_or_else(|| home.join(".config/cdd-desk/speakers"));
 
+    // Resolve embedding model path: explicit flag → default location in models_dir.
+    let embedding_model_path = args
+        .embedding_model
+        .unwrap_or_else(|| models_dir.join("nemo_en_speakerverification_speakernet.onnx"));
+    // Only advertise it if the file actually exists (optional model).
+    let embedding_model_path: Option<PathBuf> = if embedding_model_path.exists() {
+        info!("Speaker embedding model: {}", embedding_model_path.display());
+        Some(embedding_model_path.clone())
+    } else {
+        warn!(
+            "Speaker embedding model not found at {} — speaker identification disabled",
+            embedding_model_path.display()
+        );
+        None
+    };
+
     let voice_config = Arc::new(VoiceConfig {
-        models_dir:           models_dir.clone(),
-        speakers_dir:         speakers_dir.clone(),
-        whisper_model:        WhisperModel::TinyEn, // overridden per-request
-        language:             Language::English,
-        num_speakers:         -1,
-        diarization_threshold: 0.5,
-        vad_silence_ms:       args.silence_ms,
-        max_duration_secs:    args.max_secs,
+        models_dir:        models_dir.clone(),
+        speakers_dir:      speakers_dir.clone(),
+        whisper_model:     WhisperModel::TinyEn, // overridden per-request
+        language:          Language::English,
+        vad_silence_ms:    args.silence_ms,
+        max_duration_secs: args.max_secs,
+        embedding_model:   models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
+        diarize: DiarizeConfig {
+            segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+            batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+            ..DiarizeConfig::default()
+        },
     });
 
     // ── Model pool ───────────────────────────────────────────────────────────
@@ -129,7 +155,7 @@ async fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(&models_dir)?;
 
     info!("Loading model pool: {:?}", requested);
-    let mut transcribers: HashMap<WhisperModel, Arc<WhisperTranscriber>> = HashMap::new();
+    let mut transcribers: HashMap<WhisperModel, Arc<dyn voime::transcribe::Transcriber>> = HashMap::new();
 
     for name in &requested {
         let model = WhisperModel::from_str(name)
@@ -145,10 +171,14 @@ async fn run() -> anyhow::Result<()> {
                 speakers_dir: speakers_dir.clone(),
                 whisper_model: model,
                 language: Language::English,
-                num_speakers: -1,
-                diarization_threshold: 0.5,
                 vad_silence_ms: args.silence_ms,
                 max_duration_secs: args.max_secs,
+                embedding_model: models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
+                diarize: DiarizeConfig {
+                    segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+                    batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+                    ..DiarizeConfig::default()
+                },
             };
             let mgr = ModelManager::new(cfg)?;
             mgr.ensure_whisper_model().await?;
@@ -162,7 +192,7 @@ async fn run() -> anyhow::Result<()> {
         .await??;
 
         info!("Loaded model '{name}'");
-        transcribers.insert(model, Arc::new(t));
+        transcribers.insert(model, Arc::new(t) as Arc<dyn voime::transcribe::Transcriber>);
     }
 
     if !transcribers.contains_key(&default_model) {
@@ -198,6 +228,7 @@ async fn run() -> anyhow::Result<()> {
         live_sessions: Arc::new(DashMap::new()),
         voice_config,
         db_path,
+        embedding_model_path,
     });
 
     // ── Router + server ───────────────────────────────────────────────────────

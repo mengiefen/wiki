@@ -1,7 +1,10 @@
 pub mod audio_capture;
 pub mod diarize;
+pub mod embedding;
 pub mod model_manager;
+pub mod offline_diarize;
 pub mod pipeline;
+pub mod segment_diarize;
 pub mod session_store;
 pub mod speaker_store;
 pub mod transcribe;

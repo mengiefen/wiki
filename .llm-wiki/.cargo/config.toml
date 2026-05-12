@@ -1,0 +1,9 @@
+# Embed rpath so sherpa-rs dylibs (libonnxruntime, libsherpa-onnx-c-api) are
+# found at runtime without needing DYLD_LIBRARY_PATH.
+# @executable_path resolves to the directory containing the binary itself,
+# which is where cargo copies the dylibs (target/debug/ or target/release/).
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-rpath,@executable_path"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-rpath,@executable_path"]

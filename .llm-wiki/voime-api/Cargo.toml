@@ -54,8 +54,9 @@ tracing-subscriber  = { version = "0.3", features = ["env-filter"] }
 # Audio device enumeration
 cpal        = "0.17"
 
-# Voice activity detection (VAD thread in stream mode)
-sherpa-onnx = "1.10"
+# Voice activity detection — uses sherpa-rs exclusively; see voime-main for
+# the reason sherpa-onnx was removed (static/dynamic linker conflict).
+sherpa-rs   = "0.6"
 
 # XDG-compliant paths (~/.local/share, ~/.config)
 dirs        = "6"

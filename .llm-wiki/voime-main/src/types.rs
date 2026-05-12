@@ -97,28 +97,65 @@ pub struct SpeakerProfile {
     pub sample_count: usize,
 }
 
+/// Configuration for the speaker diarization subsystem.
+#[derive(Debug, Clone)]
+pub struct DiarizeConfig {
+    /// Path to the pyannote segmentation ONNX model.
+    /// e.g. `models_dir/sherpa-onnx-pyannote-segmentation-3-0/model.onnx`
+    pub segmentation_model: PathBuf,
+
+    /// Path to the speaker embedding ONNX model used by offline batch diarization.
+    /// e.g. `models_dir/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx`
+    pub batch_embedding_model: PathBuf,
+
+    /// Expected number of speakers.  `-1` = auto-detect via clustering threshold.
+    pub num_speakers: i32,
+
+    /// Clustering threshold used when `num_speakers == -1` (default `0.5`).
+    pub cluster_threshold: f32,
+
+    /// Minimum speech segment duration in seconds (default `0.3`).
+    pub min_duration_on: f32,
+
+    /// Minimum silence duration in seconds (default `0.5`).
+    pub min_duration_off: f32,
+
+    /// Cosine similarity threshold for matching against enrolled speakers (default `0.72`).
+    pub id_threshold: f32,
+
+    /// Automatically enrol unknown voices as new anonymous speakers (default `false`).
+    pub auto_enroll: bool,
+}
+
+impl Default for DiarizeConfig {
+    fn default() -> Self {
+        Self {
+            segmentation_model:   PathBuf::new(),
+            batch_embedding_model: PathBuf::new(),
+            num_speakers:         -1,
+            cluster_threshold:    0.5,
+            min_duration_on:      0.3,
+            min_duration_off:     0.5,
+            id_threshold:         0.72,
+            auto_enroll:          false,
+        }
+    }
+}
+
 /// Runtime configuration resolved from defaults + env vars.
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
-    /// Directory for downloaded model files.
-    /// Default: ~/.local/share/cdd-desk/voice-models
     pub models_dir: PathBuf,
-    /// Directory for speaker profile JSON files.
-    /// Default: ~/.config/cdd-desk/speakers
     pub speakers_dir: PathBuf,
-    /// Whisper GGML model variant.
     pub whisper_model: WhisperModel,
-    /// Transcription language passed to Whisper.
-    /// Default: `Language::English`
     pub language: Language,
-    /// Expected speaker count; -1 = auto-detect.
-    pub num_speakers: i32,
-    /// Cosine similarity threshold for speaker identification (0..1).
-    pub diarization_threshold: f32,
-    /// Milliseconds of silence after speech to stop recording.
     pub vad_silence_ms: u64,
-    /// Maximum recording duration in seconds.
     pub max_duration_secs: u64,
+    /// Path to the speaker embedding ONNX model used for real-time identification.
+    /// e.g. `models_dir/nemo_en_speakerverification_speakernet.onnx`
+    pub embedding_model: PathBuf,
+    /// Diarization sub-config.
+    pub diarize: DiarizeConfig,
 }
 
 // ── Language ──────────────────────────────────────────────────────────────────
@@ -260,15 +297,21 @@ impl WhisperModel {
 impl VoiceConfig {
     pub fn default_with_model(whisper_model: WhisperModel) -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let models_dir = home.join(".local/share/cdd-desk/voice-models");
+        let diarize = DiarizeConfig {
+            segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+            batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+            ..Default::default()
+        };
         Self {
-            models_dir: home.join(".local/share/cdd-desk/voice-models"),
+            embedding_model: models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
             speakers_dir: home.join(".config/cdd-desk/speakers"),
             whisper_model,
             language: Language::English,
-            num_speakers: -1,
-            diarization_threshold: 0.5,
             vad_silence_ms: 1500,
             max_duration_secs: 30,
+            diarize,
+            models_dir,
         }
     }
 

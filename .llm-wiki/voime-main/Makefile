@@ -1,52 +1,56 @@
-.PHONY: build install dev test clean check
+# All targets delegate to the workspace root so there is exactly ONE target/
+# directory and no stale per-package builds.
+WORKSPACE_ROOT := $(shell cd .. && pwd)
+CARGO          := cargo
+BINARY         := voime
+INSTALL_DIR    := $(HOME)/.local/bin
 
-BINARY = cdd-voice
-INSTALL_DIR = $(HOME)/.local/bin
+.PHONY: build install dev test clean check run enroll list-speakers transcribe help
 
-## Build release binary
+## Build release binary (output: <workspace>/target/release/voime)
 build:
-	cargo build --release
-	@echo "Binary: target/release/$(BINARY)"
+	cd $(WORKSPACE_ROOT) && $(CARGO) build -p $(BINARY) --release
+	@echo "Binary: $(WORKSPACE_ROOT)/target/release/$(BINARY)"
 
-## Build debug binary (faster compile, slower runtime)
+## Build debug binary
 dev:
-	cargo build
-	cargo run -- --help
+	cd $(WORKSPACE_ROOT) && $(CARGO) build -p $(BINARY)
+	@echo "Binary: $(WORKSPACE_ROOT)/target/debug/$(BINARY)"
 
-## Install binary to ~/.local/bin
+## Install release binary to ~/.local/bin
 install: build
 	@mkdir -p $(INSTALL_DIR)
-	cp target/release/$(BINARY) $(INSTALL_DIR)/$(BINARY)
+	cp $(WORKSPACE_ROOT)/target/release/$(BINARY) $(INSTALL_DIR)/$(BINARY)
 	@echo "Installed to $(INSTALL_DIR)/$(BINARY)"
 
-## Run tests
+## Run all tests
 test:
-	cargo test
+	cd $(WORKSPACE_ROOT) && $(CARGO) test -p $(BINARY)
 
 ## Check compilation without linking
 check:
-	cargo check
+	cd $(WORKSPACE_ROOT) && $(CARGO) check -p $(BINARY)
 
 ## Clean build artifacts
 clean:
-	cargo clean
+	cd $(WORKSPACE_ROOT) && $(CARGO) clean -p $(BINARY)
 
-## Run with microphone capture (debug build for faster iteration)
+## Run with microphone capture (debug build)
 run:
-	cargo run -- --output json
+	cd $(WORKSPACE_ROOT) && $(CARGO) run -p $(BINARY) -- --output json
 
 ## Enroll a speaker (usage: make enroll NAME=Alice)
 enroll:
-	cargo run -- --enroll "$(NAME)"
+	cd $(WORKSPACE_ROOT) && $(CARGO) run -p $(BINARY) -- --enroll "$(NAME)"
 
 ## List enrolled speakers
 list-speakers:
-	cargo run -- --speakers
+	cd $(WORKSPACE_ROOT) && $(CARGO) run -p $(BINARY) -- --speakers
 
 ## Transcribe a WAV file (usage: make transcribe WAV=/path/to/file.wav)
 transcribe:
-	cargo run -- --transcribe "$(WAV)" --output json
+	cd $(WORKSPACE_ROOT) && $(CARGO) run -p $(BINARY) -- --transcribe "$(WAV)" --output json
 
 ## Show help
 help:
-	cargo run -- --help
+	cd $(WORKSPACE_ROOT) && $(CARGO) run -p $(BINARY) -- --help

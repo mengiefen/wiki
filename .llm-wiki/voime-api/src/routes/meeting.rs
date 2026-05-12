@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use voime::{
     session_store,
-    transcribe::{TranscribeRequest, Transcriber},
+    transcribe::TranscribeRequest,
 };
 
 use crate::{

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::{extract::State, response::IntoResponse, Json};
 use serde_json::json;
 
-use voime::transcribe::{TranscribeRequest, Transcriber};
+use voime::transcribe::TranscribeRequest;
 
 use crate::{
     audio::wav_to_pcm,

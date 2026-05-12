@@ -24,8 +24,11 @@ cpal = "0.17"
 # Requires: cmake + Xcode CLT (`xcode-select --install`)
 whisper-rs = { version = "0.16", features = ["metal"] }
 
-# VAD + offline ASR (sherpa-onnx Silero VAD, OfflineRecognizer)
-sherpa-onnx = "1.10"
+# VAD + diarization + speaker embeddings (sherpa-rs wraps sherpa-onnx C API)
+# Using sherpa-rs exclusively avoids a static/dynamic linker conflict that
+# arises when sherpa-onnx (static v1.13.1) and sherpa-rs (dynamic v1.12.9)
+# are both linked at the same time.
+sherpa-rs = "0.6"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

@@ -33,6 +33,10 @@ pub enum AppError {
     /// 500 Internal Server Error — unexpected failures.
     #[error("internal error: {0}")]
     Internal(#[from] anyhow::Error),
+
+    /// 503 Service Unavailable — optional subsystem not configured.
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(String),
 }
 
 impl AppError {
@@ -45,6 +49,9 @@ impl AppError {
     pub fn internal(msg: impl Into<String>) -> Self {
         Self::Internal(anyhow::anyhow!(msg.into()))
     }
+    pub fn service_unavailable(msg: impl Into<String>) -> Self {
+        Self::ServiceUnavailable(msg.into())
+    }
 }
 
 impl IntoResponse for AppError {
@@ -55,6 +62,7 @@ impl IntoResponse for AppError {
             Self::Conflict(_)      => (StatusCode::CONFLICT,               "CONFLICT"),
             Self::Unprocessable(_) => (StatusCode::UNPROCESSABLE_ENTITY,   "UNPROCESSABLE_ENTITY"),
             Self::Internal(_)      => (StatusCode::INTERNAL_SERVER_ERROR,  "INTERNAL_SERVER_ERROR"),
+            Self::ServiceUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE"),
         };
         let body = Json(json!({
             "error": {

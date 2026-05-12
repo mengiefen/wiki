@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use voime::{
     speaker_store::SpeakerStore,
-    transcribe::WhisperTranscriber,
+    transcribe::Transcriber,
     types::{VoiceConfig, WhisperModel},
 };
 use voime_llm::types::ProviderConfig;
@@ -22,13 +22,13 @@ use crate::types::ApiUtterance;
 /// Keyed by `WhisperModel` so each model file is opened exactly once, regardless
 /// of how many concurrent streams request it.
 pub struct ModelPool {
-    transcribers:  HashMap<WhisperModel, Arc<WhisperTranscriber>>,
+    transcribers:  HashMap<WhisperModel, Arc<dyn Transcriber>>,
     default_model: WhisperModel,
 }
 
 impl ModelPool {
     pub fn new(
-        transcribers: HashMap<WhisperModel, Arc<WhisperTranscriber>>,
+        transcribers: HashMap<WhisperModel, Arc<dyn Transcriber>>,
         default_model: WhisperModel,
     ) -> Self {
         Self { transcribers, default_model }
@@ -36,7 +36,7 @@ impl ModelPool {
 
     /// Return the transcriber for `model`, or the default if `None`.
     /// Returns `None` only when the requested model was not pre-loaded.
-    pub fn get(&self, model: Option<WhisperModel>) -> Option<Arc<WhisperTranscriber>> {
+    pub fn get(&self, model: Option<WhisperModel>) -> Option<Arc<dyn Transcriber>> {
         let key = model.unwrap_or(self.default_model);
         self.transcribers.get(&key).cloned()
     }
@@ -105,4 +105,9 @@ pub struct AppState {
 
     /// Path to the SQLite database used by the read-only session endpoints.
     pub db_path: PathBuf,
+
+    /// Path to the speaker embedding ONNX model (e.g. speakernet).
+    /// `None` when the model file was not found at startup — speaker
+    /// enrollment and real-time identification will return 503.
+    pub embedding_model_path: Option<PathBuf>,
 }

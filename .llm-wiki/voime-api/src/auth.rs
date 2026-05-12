@@ -7,7 +7,7 @@
 //! - `VOIME_API_TOKEN` **not set** → no-auth mode; all requests pass through.
 //!   A warning is logged at startup.
 //! - `VOIME_API_TOKEN` **set** → every protected request must include:
-//!   ```
+//!   ```text
 //!   Authorization: Bearer <token>
 //!   ```
 //!   Comparison is **constant-time** to prevent timing-oracle attacks.

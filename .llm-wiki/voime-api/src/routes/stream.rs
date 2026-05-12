@@ -31,7 +31,7 @@ use std::sync::Arc;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, State,
+        FromRequest, Path, Request, State,
     },
     response::IntoResponse,
     Json,
@@ -42,6 +42,7 @@ use uuid::Uuid;
 
 use voime::{
     session_store,
+    speaker_store::SpeakerStore,
     transcribe::{TranscribeRequest, Transcriber},
 };
 
@@ -77,16 +78,23 @@ pub async fn start_stream(
 
 // ── WS /stream/{token} ────────────────────────────────────────────────────────
 
+/// Token check happens BEFORE the WebSocket upgrade so the handler can return
+/// a proper HTTP 404 for unknown tokens.  Taking `Request` directly and calling
+/// `WebSocketUpgrade::from_request` manually is the axum-idiomatic way to do
+/// this because placing `WebSocketUpgrade` in the extractor list causes axum to
+/// reject non-upgradable connections (426) before the handler body runs.
 pub async fn ws_stream(
     State(state): State<Arc<AppState>>,
     Path(token): Path<Uuid>,
-    ws: WebSocketUpgrade,
-) -> Result<impl IntoResponse, AppError> {
-    // Check token exists before upgrading.
+    req: Request,
+) -> impl IntoResponse {
     if !state.live_sessions.contains_key(&token) {
-        return Err(AppError::not_found(format!("stream token '{token}' not found")));
+        return AppError::not_found(format!("stream token '{token}' not found")).into_response();
     }
-    Ok(ws.on_upgrade(move |socket| handle_stream_ws(socket, state, token)))
+    match WebSocketUpgrade::from_request(req, &()).await {
+        Ok(ws) => ws.on_upgrade(move |socket| handle_stream_ws(socket, state, token)).into_response(),
+        Err(rej) => rej.into_response(),
+    }
 }
 
 async fn handle_stream_ws(mut socket: WebSocket, state: Arc<AppState>, token: Uuid) {
@@ -120,6 +128,9 @@ async fn handle_stream_ws(mut socket: WebSocket, state: Arc<AppState>, token: Uu
     let silence_ms     = config.silence_ms();
     let max_secs       = config.max_secs();
     let utt_buf_thread = Arc::clone(&utt_buf);
+    let embedding_path = state.embedding_model_path.clone();
+    let speaker_store  = Arc::clone(&state.speaker_store);
+    let id_threshold   = state.voice_config.diarize.id_threshold;
 
     // Spawn the blocking VAD+Whisper thread.
     std::thread::spawn(move || {
@@ -131,6 +142,9 @@ async fn handle_stream_ws(mut socket: WebSocket, state: Arc<AppState>, token: Uu
             silence_ms,
             max_secs,
             utt_buf_thread,
+            embedding_path,
+            speaker_store,
+            id_threshold,
         );
     });
 
@@ -267,51 +281,84 @@ pub async fn stop_stream(
 
 /// Runs in a dedicated OS thread because `VoiceActivityDetector` is `!Send`.
 fn vad_whisper_thread(
-    pcm_rx:        std::sync::mpsc::Receiver<Vec<f32>>,
-    evt_tx:        async_mpsc::UnboundedSender<StreamEvent>,
-    transcriber:   Arc<dyn Transcriber>,
+    pcm_rx:         std::sync::mpsc::Receiver<Vec<f32>>,
+    evt_tx:         async_mpsc::UnboundedSender<StreamEvent>,
+    transcriber:    Arc<dyn Transcriber>,
     vad_model_path: std::path::PathBuf,
-    silence_ms:    u64,
-    max_secs:      u64,
-    utt_buf:       Arc<tokio::sync::Mutex<Vec<ApiUtterance>>>,
+    silence_ms:     u64,
+    max_secs:       u64,
+    utt_buf:        Arc<tokio::sync::Mutex<Vec<ApiUtterance>>>,
+    embedding_path: Option<std::path::PathBuf>,
+    speaker_store:  Arc<tokio::sync::Mutex<SpeakerStore>>,
+    id_threshold:   f32,
 ) {
-    use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
+    use sherpa_rs::silero_vad::{SileroVad, SileroVadConfig};
+    use voime::embedding::{EmbeddingExtractor, SherpaEmbeddingExtractor};
 
     // Initialise Silero VAD.
-    let vad_cfg = VadModelConfig {
-        silero_vad: SileroVadModelConfig {
-            model:                vad_model_path.to_str().map(str::to_string),
-            threshold:            0.5,
-            min_silence_duration: silence_ms as f32 / 1000.0,
-            min_speech_duration:  0.1,
-            window_size:          512,
-            max_speech_duration:  max_secs as f32,
-        },
-        sample_rate:  16_000,
-        num_threads:  1,
-        ..Default::default()
+    let vad_cfg = SileroVadConfig {
+        model:                vad_model_path.to_str().unwrap_or_default().to_string(),
+        threshold:            0.5,
+        min_silence_duration: silence_ms as f32 / 1000.0,
+        min_speech_duration:  0.1,
+        window_size:          512,
+        max_speech_duration:  max_secs as f32,
+        sample_rate:          16_000,
+        num_threads:          Some(1),
+        provider:             None,
+        debug:                false,
     };
 
-    let Some(vad) = VoiceActivityDetector::create(&vad_cfg, 30.0) else {
-        let _ = evt_tx.send(StreamEvent::Error {
-            message: "failed to initialise VAD".into(),
-        });
-        return;
+    let mut vad = match SileroVad::new(vad_cfg, 30.0) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = evt_tx.send(StreamEvent::Error {
+                message: format!("failed to initialise VAD: {e}"),
+            });
+            return;
+        }
     };
+
+    // Optionally initialise speaker embedding extractor (local to this thread).
+    let mut extractor: Option<Box<dyn EmbeddingExtractor>> =
+        embedding_path.as_ref().and_then(|path| {
+            match SherpaEmbeddingExtractor::new(path) {
+                Ok(e)  => Some(Box::new(e) as Box<dyn EmbeddingExtractor>),
+                Err(e) => {
+                    eprintln!("[stream] failed to load embedding model: {e}");
+                    None
+                }
+            }
+        });
+
+    /// Identify speaker from `samples` using the thread-local extractor + shared store.
+    fn identify_speaker(
+        samples:      &[f32],
+        extractor:    &mut Option<Box<dyn EmbeddingExtractor>>,
+        store_mutex:  &Arc<tokio::sync::Mutex<SpeakerStore>>,
+        threshold:    f32,
+    ) -> Option<String> {
+        let ext = extractor.as_mut()?;
+        let embedding = ext.extract(samples, 16_000).ok()?;
+        let store = store_mutex.blocking_lock();
+        store.identify(&embedding, threshold).ok().flatten()
+    }
 
     // Feed PCM chunks until the channel closes.
     for chunk in pcm_rx {
-        vad.accept_waveform(&chunk);
+        vad.accept_waveform(chunk);
 
-        while vad.detected() {
+        while vad.is_speech() {
             let _ = evt_tx.send(StreamEvent::Recording);
 
-            let Some(seg) = vad.front() else { break };
-            let samples: Vec<f32> = seg.samples().to_vec();
-            let start_ms = (seg.start() as u64 * 1000) / 16_000;
-            vad.pop();
+            let seg = vad.front();
+            let samples: Vec<f32> = seg.samples;
+            let start_ms = (seg.start.max(0) as u64 * 1000) / 16_000;            vad.pop();
 
             let _ = evt_tx.send(StreamEvent::Transcribing);
+
+            // Identify speaker from this VAD segment.
+            let speaker = identify_speaker(&samples, &mut extractor, &speaker_store, id_threshold);
 
             let req = TranscribeRequest::from_pcm(samples, 16_000);
             match transcriber.transcribe(&req) {
@@ -322,18 +369,14 @@ fn vad_whisper_thread(
                         let utt = ApiUtterance {
                             raw_text:         text,
                             polished_text:    None,
-                            speaker:          None,
+                            speaker:          speaker.clone(),
                             translation_text: None,
                             start_ms:         start_ms + raw_seg.start_ms,
                             end_ms:           start_ms + raw_seg.end_ms,
                             confidence:       raw_seg.confidence,
                         };
-                        // Store in shared buffer (non-async block_on).
-                        let utt_clone = utt.clone();
-                        // We're in a sync thread; use a blocking lock.
-                        if let Ok(mut guard) = utt_buf.try_lock() {
-                            guard.push(utt_clone);
-                        }
+                        // Store in shared buffer — use blocking_lock to guarantee the push.
+                        utt_buf.blocking_lock().push(utt.clone());
                         let _ = evt_tx.send(StreamEvent::Utterance(utt));
                     }
                 }
@@ -346,11 +389,13 @@ fn vad_whisper_thread(
 
     // Flush any remaining VAD buffer when the channel closes.
     vad.flush();
-    while vad.detected() {
-        let Some(seg) = vad.front() else { break };
-        let samples = seg.samples().to_vec();
-        let start_ms = (seg.start() as u64 * 1000) / 16_000;
+    while vad.is_speech() {
+        let seg = vad.front();
+        let samples = seg.samples;
+        let start_ms = (seg.start.max(0) as u64 * 1000) / 16_000;
         vad.pop();
+
+        let speaker = identify_speaker(&samples, &mut extractor, &speaker_store, id_threshold);
 
         let _ = evt_tx.send(StreamEvent::Transcribing);
         let req = TranscribeRequest::from_pcm(samples, 16_000);
@@ -361,15 +406,13 @@ fn vad_whisper_thread(
                 let utt = ApiUtterance {
                     raw_text:         text,
                     polished_text:    None,
-                    speaker:          None,
+                    speaker:          speaker.clone(),
                     translation_text: None,
                     start_ms:         start_ms + raw_seg.start_ms,
                     end_ms:           start_ms + raw_seg.end_ms,
                     confidence:       raw_seg.confidence,
                 };
-                if let Ok(mut guard) = utt_buf.try_lock() {
-                    guard.push(utt.clone());
-                }
+                utt_buf.blocking_lock().push(utt.clone());
                 let _ = evt_tx.send(StreamEvent::Utterance(utt));
             }
         }

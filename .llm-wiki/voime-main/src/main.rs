@@ -12,6 +12,7 @@ mod wizard;
 use voime::{
     audio_capture::{AudioSource, CaptureConfig, CaptureError, CpalAudioSource},
     diarize::assign_speaker,
+    embedding::{EmbeddingExtractor, SherpaEmbeddingExtractor},
     model_manager::ModelManager,
     pipeline::PipelineOutput,
     session_store::SessionStore,
@@ -360,7 +361,9 @@ fn main() -> Result<()> {
         let mut src = CpalAudioSource::open(CaptureConfig { device_name: mic_device.clone(), ..CaptureConfig::default() })?;
         let buf = capture_n_seconds(&mut src, 10)?;
         sp.finish_and_clear();
-        let features = voime::diarize::extract_features(&buf);
+        let mut extractor = SherpaEmbeddingExtractor::new(&config.embedding_model)
+            .context("failed to load embedding model for enrollment")?;
+        let features = extractor.extract(&buf, 16_000)?;
         let mut store = SpeakerStore::new(config.speakers_dir.clone());
         let id = store.enroll(&name, vec![features])?;
         pi_ok(&format!(
@@ -474,7 +477,8 @@ fn main() -> Result<()> {
                     &vad,
                     &txr,
                     speaker_store.as_ref(),
-                    config.diarization_threshold,
+                    config.diarize.id_threshold,
+                    &config.embedding_model,
                     running,
                     cli.silence_ms,
                     cli.max_secs,
@@ -511,7 +515,8 @@ fn main() -> Result<()> {
                             &vad,
                             &txr,
                             speaker_store.as_ref(),
-                            config.diarization_threshold,
+                            config.diarize.id_threshold,
+                            &config.embedding_model,
                             running2,
                             paused2,
                             llm_on2,
@@ -548,7 +553,8 @@ fn main() -> Result<()> {
                 &mut source,
                 &txr,
                 speaker_store.as_ref(),
-                config.diarization_threshold,
+                config.diarize.id_threshold,
+                &config.embedding_model,
                 running,
                 cli.json,
                 w,
@@ -644,6 +650,7 @@ fn stream_loop_json(
     transcriber: &WhisperTranscriber,
     speakers: Option<&SpeakerStore>,
     spk_thresh: f32,
+    embedding_model: &std::path::Path,
     running: Arc<AtomicBool>,
     silence_ms: u64,
     max_secs: u64,
@@ -663,6 +670,14 @@ fn stream_loop_json(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+
+    // Load the embedding extractor once (only if we have enrolled speakers).
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+        Some(SherpaEmbeddingExtractor::new(embedding_model)
+            .context("failed to load speaker embedding model")?)
+    } else {
+        None
+    };
 
     const VAD_END_SECS: f64 = 2.5;
     const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
@@ -697,10 +712,11 @@ fn stream_loop_json(
             continue;
         }
 
-        let speaker: Option<String> = speakers.and_then(|store| {
-            use voime::diarize::extract_features;
-            assign_speaker(&extract_features(&buf), store, spk_thresh).unwrap_or(None)
-        });
+        let speaker: Option<String> = match (speakers, extractor.as_mut()) {
+            (Some(store), Some(ext)) => ext.extract(&buf, 16_000).ok()
+                .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
+            _ => None,
+        };
         let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
 
@@ -771,6 +787,7 @@ fn stream_audio(
     transcriber: &WhisperTranscriber,
     speakers: Option<&SpeakerStore>,
     spk_thresh: f32,
+    embedding_model: &std::path::Path,
     running: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     llm_on: Arc<AtomicBool>,
@@ -793,6 +810,14 @@ fn stream_audio(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+
+    // Load the embedding extractor once (only if we have enrolled speakers).
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+        Some(SherpaEmbeddingExtractor::new(embedding_model)
+            .context("failed to load speaker embedding model")?)
+    } else {
+        None
+    };
 
     const VAD_END_SECS: f64 = 2.5;
     const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
@@ -857,10 +882,11 @@ fn stream_audio(
 
         let _ = tx.send(tui::TuiEvent::Transcribing);
 
-        let speaker: Option<String> = speakers.and_then(|store| {
-            use voime::diarize::extract_features;
-            assign_speaker(&extract_features(&buf), store, spk_thresh).unwrap_or(None)
-        });
+        let speaker: Option<String> = match (speakers, extractor.as_mut()) {
+            (Some(store), Some(ext)) => ext.extract(&buf, 16_000).ok()
+                .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
+            _ => None,
+        };
         let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
 
@@ -1082,10 +1108,19 @@ fn meeting_loop(
     transcriber: &WhisperTranscriber,
     speakers: Option<&SpeakerStore>,
     spk_thresh: f32,
+    embedding_model: &std::path::Path,
     running: Arc<AtomicBool>,
     is_json: bool,
     w: usize,
 ) -> Result<()> {
+    // Load the embedding extractor once (only if we have enrolled speakers).
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+        Some(SherpaEmbeddingExtractor::new(embedding_model)
+            .context("failed to load speaker embedding model")?)
+    } else {
+        None
+    };
+
     pi_row(
         &format!(
             "  {}  Recording — press {} when done",
@@ -1170,11 +1205,11 @@ fn meeting_loop(
                 ((CHUNK_SECS - OVERLAP_SECS) as u64) * 1000
             };
             // Identify speaker for this chunk.
-            let chunk_speaker: Option<String> = speakers.and_then(|store| {
-                use voime::diarize::extract_features;
-                let features = extract_features(&buf[chunk_start..chunk_end]);
-                assign_speaker(&features, store, spk_thresh).unwrap_or(None)
-            });
+            let chunk_speaker: Option<String> = match (speakers, extractor.as_mut()) {
+                (Some(store), Some(ext)) => ext.extract(&buf[chunk_start..chunk_end], 16_000).ok()
+                    .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
+                _ => None,
+            };
             for seg in &r.segments {
                 if seg.start_ms < cutoff_ms {
                     segments.push(VoiceSegment {

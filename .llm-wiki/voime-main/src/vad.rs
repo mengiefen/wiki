@@ -95,40 +95,35 @@ fn rms_energy(samples: &[f32]) -> f32 {
     mean_sq.sqrt()
 }
 
-// ── sherpa-onnx Silero VAD wrapper (compiled out during unit tests) ─────────
+// ── sherpa-rs Silero VAD wrapper (compiled out during unit tests) ─────────
 
-/// Wraps sherpa-onnx `VoiceActivityDetector` and implements `VadProcessor`.
+/// Wraps sherpa-rs `SileroVad` and implements `VadProcessor`.
 #[cfg(not(test))]
 pub struct SherpaVad {
-    inner: std::sync::Mutex<sherpa_onnx::VoiceActivityDetector>,
+    inner: std::sync::Mutex<sherpa_rs::silero_vad::SileroVad>,
 }
 
 #[cfg(not(test))]
 impl SherpaVad {
     /// Create from a path to `silero_vad.onnx`.
     pub fn new(model_path: &std::path::Path, sample_rate: i32) -> anyhow::Result<Self> {
-        use sherpa_onnx::{
-            SileroVadModelConfig, TenVadModelConfig, VadModelConfig, VoiceActivityDetector,
-        };
+        use sherpa_rs::silero_vad::{SileroVad, SileroVadConfig};
 
-        let config = VadModelConfig {
-            silero_vad: SileroVadModelConfig {
-                model: model_path.to_str().map(|s| s.to_string()),
-                threshold: 0.5,
-                min_silence_duration: 0.5,
-                min_speech_duration: 0.1,
-                window_size: 512,
-                max_speech_duration: 30.0,
-            },
-            ten_vad: TenVadModelConfig::default(),
-            sample_rate,
-            num_threads: 1,
+        let config = SileroVadConfig {
+            model: model_path.to_str().unwrap_or_default().to_string(),
+            threshold: 0.5,
+            min_silence_duration: 0.5,
+            min_speech_duration: 0.1,
+            window_size: 512,
+            max_speech_duration: 30.0,
+            sample_rate: sample_rate as u32,
+            num_threads: Some(1),
             provider: None,
             debug: false,
         };
 
-        let vad = VoiceActivityDetector::create(&config, 30.0)
-            .ok_or_else(|| anyhow::anyhow!("failed to create sherpa-onnx VAD"))?;
+        let vad = SileroVad::new(config, 30.0)
+            .map_err(|e| anyhow::anyhow!("failed to create sherpa-rs VAD: {e}"))?;
 
         Ok(Self {
             inner: std::sync::Mutex::new(vad),
@@ -139,9 +134,9 @@ impl SherpaVad {
 #[cfg(not(test))]
 impl VadProcessor for SherpaVad {
     fn process_window(&self, samples: &[f32]) -> VadEvent {
-        let vad = self.inner.lock().expect("vad lock");
-        vad.accept_waveform(samples);
-        if vad.detected() {
+        let mut vad = self.inner.lock().expect("vad lock");
+        vad.accept_waveform(samples.to_vec());
+        if vad.is_speech() {
             VadEvent::Speech
         } else {
             VadEvent::Silence
