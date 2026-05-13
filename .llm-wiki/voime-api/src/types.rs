@@ -9,13 +9,13 @@ use voime::types::WhisperModel;
 /// endpoints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiUtterance {
-    pub raw_text:         String,
-    pub polished_text:    Option<String>,
-    pub speaker:          Option<String>,
+    pub raw_text: String,
+    pub polished_text: Option<String>,
+    pub speaker: Option<String>,
     pub translation_text: Option<String>,
-    pub start_ms:         u64,
-    pub end_ms:           u64,
-    pub confidence:       f32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub confidence: f32,
 }
 
 // ── WebSocket events ──────────────────────────────────────────────────────────
@@ -47,11 +47,11 @@ pub enum StreamEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamConfig {
     /// Which model to use (must be in the pool).  Defaults to server default.
-    pub model:       Option<String>,
+    pub model: Option<String>,
     /// Milliseconds of trailing silence that trigger a segment end (default 2000).
-    pub silence_ms:  Option<u64>,
+    pub silence_ms: Option<u64>,
     /// Maximum recording duration in seconds before forced segment cut (default 60).
-    pub max_secs:    Option<u64>,
+    pub max_secs: Option<u64>,
 }
 
 impl StreamConfig {
@@ -59,12 +59,15 @@ impl StreamConfig {
     pub fn resolve_model(&self, default: WhisperModel) -> Result<WhisperModel, String> {
         match &self.model {
             None => Ok(default),
-            Some(s) => WhisperModel::from_str(s)
-                .ok_or_else(|| format!("unknown model '{s}'")),
+            Some(s) => WhisperModel::from_str(s).ok_or_else(|| format!("unknown model '{s}'")),
         }
     }
-    pub fn silence_ms(&self) -> u64 { self.silence_ms.unwrap_or(2000) }
-    pub fn max_secs(&self)   -> u64 { self.max_secs.unwrap_or(60) }
+    pub fn silence_ms(&self) -> u64 {
+        self.silence_ms.unwrap_or(2000)
+    }
+    pub fn max_secs(&self) -> u64 {
+        self.max_secs.unwrap_or(60)
+    }
 }
 
 #[cfg(test)]
@@ -74,9 +77,9 @@ mod tests {
 
     fn cfg(model: Option<&str>) -> StreamConfig {
         StreamConfig {
-            model:      model.map(Into::into),
+            model: model.map(Into::into),
             silence_ms: None,
-            max_secs:   None,
+            max_secs: None,
         }
     }
 
@@ -91,14 +94,18 @@ mod tests {
     #[test]
     fn resolve_valid_name_returns_model() {
         assert_eq!(
-            cfg(Some("base.en")).resolve_model(WhisperModel::TinyEn).unwrap(),
+            cfg(Some("base.en"))
+                .resolve_model(WhisperModel::TinyEn)
+                .unwrap(),
             WhisperModel::BaseEn,
         );
     }
 
     #[test]
     fn resolve_unknown_name_returns_error() {
-        assert!(cfg(Some("not-a-model")).resolve_model(WhisperModel::TinyEn).is_err());
+        assert!(cfg(Some("not-a-model"))
+            .resolve_model(WhisperModel::TinyEn)
+            .is_err());
     }
 
     #[test]
@@ -108,7 +115,11 @@ mod tests {
 
     #[test]
     fn silence_ms_honours_explicit_value() {
-        let c = StreamConfig { model: None, silence_ms: Some(500), max_secs: None };
+        let c = StreamConfig {
+            model: None,
+            silence_ms: Some(500),
+            max_secs: None,
+        };
         assert_eq!(c.silence_ms(), 500);
     }
 
@@ -119,7 +130,11 @@ mod tests {
 
     #[test]
     fn max_secs_honours_explicit_value() {
-        let c = StreamConfig { model: None, silence_ms: None, max_secs: Some(120) };
+        let c = StreamConfig {
+            model: None,
+            silence_ms: None,
+            max_secs: Some(120),
+        };
         assert_eq!(c.max_secs(), 120);
     }
 }

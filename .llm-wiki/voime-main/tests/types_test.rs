@@ -176,9 +176,9 @@ mod types_tests {
     // T-L01: from_str recognises all supported codes.
     #[test]
     fn language_from_str_valid() {
-        assert_eq!(Language::from_str("en"),   Some(Language::English));
-        assert_eq!(Language::from_str("nl"),   Some(Language::Dutch));
-        assert_eq!(Language::from_str("es"),   Some(Language::Spanish));
+        assert_eq!(Language::from_str("en"), Some(Language::English));
+        assert_eq!(Language::from_str("nl"), Some(Language::Dutch));
+        assert_eq!(Language::from_str("es"), Some(Language::Spanish));
         assert_eq!(Language::from_str("auto"), Some(Language::Auto));
     }
 
@@ -186,7 +186,7 @@ mod types_tests {
     #[test]
     fn language_from_str_unknown_is_none() {
         assert_eq!(Language::from_str("fr"), None);
-        assert_eq!(Language::from_str(""),   None);
+        assert_eq!(Language::from_str(""), None);
         assert_eq!(Language::from_str("EN"), None); // case-sensitive
     }
 
@@ -194,27 +194,27 @@ mod types_tests {
     #[test]
     fn language_to_whisper_code() {
         assert_eq!(Language::English.to_whisper_code(), Some("en"));
-        assert_eq!(Language::Dutch.to_whisper_code(),   Some("nl"));
+        assert_eq!(Language::Dutch.to_whisper_code(), Some("nl"));
         assert_eq!(Language::Spanish.to_whisper_code(), Some("es"));
-        assert_eq!(Language::Auto.to_whisper_code(),    None);
+        assert_eq!(Language::Auto.to_whisper_code(), None);
     }
 
     // T-L04: display_name returns a human-readable English string.
     #[test]
     fn language_display_name() {
         assert_eq!(Language::English.display_name(), "English");
-        assert_eq!(Language::Dutch.display_name(),   "Dutch");
+        assert_eq!(Language::Dutch.display_name(), "Dutch");
         assert_eq!(Language::Spanish.display_name(), "Spanish");
-        assert_eq!(Language::Auto.display_name(),    "Auto-detect");
+        assert_eq!(Language::Auto.display_name(), "Auto-detect");
     }
 
     // T-L05: requires_multilingual_model is false for English, true for others.
     #[test]
     fn language_requires_multilingual_model() {
         assert!(!Language::English.requires_multilingual_model());
-        assert!( Language::Dutch.requires_multilingual_model());
-        assert!( Language::Spanish.requires_multilingual_model());
-        assert!( Language::Auto.requires_multilingual_model());
+        assert!(Language::Dutch.requires_multilingual_model());
+        assert!(Language::Spanish.requires_multilingual_model());
+        assert!(Language::Auto.requires_multilingual_model());
     }
 
     // T-L06: Language derives PartialEq and Clone.
@@ -230,30 +230,39 @@ mod types_tests {
     // T-L07: multilingual variants have distinct file names from .en variants.
     #[test]
     fn whisper_model_multilingual_file_names() {
-        assert_eq!(WhisperModel::Tiny.file_name(),  "ggml-tiny.bin");
-        assert_eq!(WhisperModel::Base.file_name(),  "ggml-base.bin");
+        assert_eq!(WhisperModel::Tiny.file_name(), "ggml-tiny.bin");
+        assert_eq!(WhisperModel::Base.file_name(), "ggml-base.bin");
         assert_eq!(WhisperModel::Small.file_name(), "ggml-small.bin");
         // confirm they differ from the .en variants
-        assert_ne!(WhisperModel::Tiny.file_name(),  WhisperModel::TinyEn.file_name());
+        assert_ne!(
+            WhisperModel::Tiny.file_name(),
+            WhisperModel::TinyEn.file_name()
+        );
     }
 
     // T-L08: multilingual download URLs point to the non-.en HuggingFace blobs.
     #[test]
     fn whisper_model_multilingual_urls_are_https() {
         for m in [WhisperModel::Tiny, WhisperModel::Base, WhisperModel::Small] {
-            assert!(m.download_url().starts_with("https://"),
-                "url must be https: {}", m.download_url());
-            assert!(!m.download_url().contains(".en"),
-                "multilingual url must not contain '.en': {}", m.download_url());
+            assert!(
+                m.download_url().starts_with("https://"),
+                "url must be https: {}",
+                m.download_url()
+            );
+            assert!(
+                !m.download_url().contains(".en"),
+                "multilingual url must not contain '.en': {}",
+                m.download_url()
+            );
         }
     }
 
     // T-L09: is_english_only() distinguishes variant families.
     #[test]
     fn whisper_model_is_english_only() {
-        assert!( WhisperModel::TinyEn.is_english_only());
-        assert!( WhisperModel::BaseEn.is_english_only());
-        assert!( WhisperModel::SmallEn.is_english_only());
+        assert!(WhisperModel::TinyEn.is_english_only());
+        assert!(WhisperModel::BaseEn.is_english_only());
+        assert!(WhisperModel::SmallEn.is_english_only());
         assert!(!WhisperModel::Tiny.is_english_only());
         assert!(!WhisperModel::Base.is_english_only());
         assert!(!WhisperModel::Small.is_english_only());
@@ -262,12 +271,12 @@ mod types_tests {
     // T-L10: as_multilingual() maps .en variants to their multilingual cousins.
     #[test]
     fn whisper_model_as_multilingual() {
-        assert_eq!(WhisperModel::TinyEn.as_multilingual(),  WhisperModel::Tiny);
-        assert_eq!(WhisperModel::BaseEn.as_multilingual(),  WhisperModel::Base);
+        assert_eq!(WhisperModel::TinyEn.as_multilingual(), WhisperModel::Tiny);
+        assert_eq!(WhisperModel::BaseEn.as_multilingual(), WhisperModel::Base);
         assert_eq!(WhisperModel::SmallEn.as_multilingual(), WhisperModel::Small);
         // multilingual variants are idempotent
-        assert_eq!(WhisperModel::Tiny.as_multilingual(),  WhisperModel::Tiny);
-        assert_eq!(WhisperModel::Base.as_multilingual(),  WhisperModel::Base);
+        assert_eq!(WhisperModel::Tiny.as_multilingual(), WhisperModel::Tiny);
+        assert_eq!(WhisperModel::Base.as_multilingual(), WhisperModel::Base);
         assert_eq!(WhisperModel::Small.as_multilingual(), WhisperModel::Small);
     }
 
@@ -276,9 +285,16 @@ mod types_tests {
     fn whisper_model_all_file_names_unique() {
         use std::collections::HashSet;
         let names: Vec<_> = [
-            WhisperModel::TinyEn, WhisperModel::BaseEn, WhisperModel::SmallEn,
-            WhisperModel::Tiny,   WhisperModel::Base,   WhisperModel::Small,
-        ].iter().map(|m| m.file_name()).collect();
+            WhisperModel::TinyEn,
+            WhisperModel::BaseEn,
+            WhisperModel::SmallEn,
+            WhisperModel::Tiny,
+            WhisperModel::Base,
+            WhisperModel::Small,
+        ]
+        .iter()
+        .map(|m| m.file_name())
+        .collect();
         let unique: HashSet<_> = names.iter().collect();
         assert_eq!(names.len(), unique.len(), "all file names must be unique");
     }
@@ -286,10 +302,13 @@ mod types_tests {
     // T-L12: WhisperModel::from_str parses the new multilingual names.
     #[test]
     fn whisper_model_from_str_multilingual() {
-        assert_eq!(WhisperModel::from_str("tiny"),  Some(WhisperModel::Tiny));
-        assert_eq!(WhisperModel::from_str("base"),  Some(WhisperModel::Base));
+        assert_eq!(WhisperModel::from_str("tiny"), Some(WhisperModel::Tiny));
+        assert_eq!(WhisperModel::from_str("base"), Some(WhisperModel::Base));
         assert_eq!(WhisperModel::from_str("small"), Some(WhisperModel::Small));
         // existing .en names still work
-        assert_eq!(WhisperModel::from_str("tiny.en"),  Some(WhisperModel::TinyEn));
+        assert_eq!(
+            WhisperModel::from_str("tiny.en"),
+            Some(WhisperModel::TinyEn)
+        );
     }
 }

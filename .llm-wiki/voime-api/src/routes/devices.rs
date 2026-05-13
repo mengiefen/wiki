@@ -34,7 +34,5 @@ fn enumerate_input_devices() -> Vec<String> {
         return vec![];
     };
     #[allow(deprecated)]
-    devices
-        .filter_map(|d| d.name().ok())
-        .collect()
+    devices.filter_map(|d| d.name().ok()).collect()
 }

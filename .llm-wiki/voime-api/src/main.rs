@@ -30,7 +30,10 @@ use voime::{
 };
 use voime_llm::types::ProviderConfig;
 
-use voime_api::{routes, state::{AppState, ModelPool}};
+use voime_api::{
+    routes,
+    state::{AppState, ModelPool},
+};
 
 // ── CLI ───────────────────────────────────────────────────────────────────────
 
@@ -103,7 +106,7 @@ async fn run() -> anyhow::Result<()> {
     let api_token = std::env::var("VOIME_API_TOKEN").ok();
     match &api_token {
         Some(_) => info!("Authentication enabled (Bearer token)"),
-        None    => warn!("VOIME_API_TOKEN is not set — running without authentication"),
+        None => warn!("VOIME_API_TOKEN is not set — running without authentication"),
     }
 
     // ── Voice config ─────────────────────────────────────────────────────────
@@ -121,7 +124,10 @@ async fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|| models_dir.join("nemo_en_speakerverification_speakernet.onnx"));
     // Only advertise it if the file actually exists (optional model).
     let embedding_model_path: Option<PathBuf> = if embedding_model_path.exists() {
-        info!("Speaker embedding model: {}", embedding_model_path.display());
+        info!(
+            "Speaker embedding model: {}",
+            embedding_model_path.display()
+        );
         Some(embedding_model_path.clone())
     } else {
         warn!(
@@ -132,16 +138,17 @@ async fn run() -> anyhow::Result<()> {
     };
 
     let voice_config = Arc::new(VoiceConfig {
-        models_dir:        models_dir.clone(),
-        speakers_dir:      speakers_dir.clone(),
-        whisper_model:     WhisperModel::TinyEn, // overridden per-request
-        language:          Language::English,
-        vad_silence_ms:    args.silence_ms,
+        models_dir: models_dir.clone(),
+        speakers_dir: speakers_dir.clone(),
+        whisper_model: WhisperModel::TinyEn, // overridden per-request
+        language: Language::English,
+        vad_silence_ms: args.silence_ms,
         max_duration_secs: args.max_secs,
-        embedding_model:   models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
+        embedding_model: models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
         diarize: DiarizeConfig {
-            segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
-            batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+            segmentation_model: models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+            batch_embedding_model: models_dir
+                .join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
             ..DiarizeConfig::default()
         },
     });
@@ -155,11 +162,12 @@ async fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(&models_dir)?;
 
     info!("Loading model pool: {:?}", requested);
-    let mut transcribers: HashMap<WhisperModel, Arc<dyn voime::transcribe::Transcriber>> = HashMap::new();
+    let mut transcribers: HashMap<WhisperModel, Arc<dyn voime::transcribe::Transcriber>> =
+        HashMap::new();
 
     for name in &requested {
-        let model = WhisperModel::from_str(name)
-            .ok_or_else(|| anyhow::anyhow!("unknown model: {name}"))?;
+        let model =
+            WhisperModel::from_str(name).ok_or_else(|| anyhow::anyhow!("unknown model: {name}"))?;
 
         let model_path = models_dir.join(model.file_name());
 
@@ -175,8 +183,10 @@ async fn run() -> anyhow::Result<()> {
                 max_duration_secs: args.max_secs,
                 embedding_model: models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
                 diarize: DiarizeConfig {
-                    segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
-                    batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+                    segmentation_model: models_dir
+                        .join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+                    batch_embedding_model: models_dir
+                        .join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
                     ..DiarizeConfig::default()
                 },
             };
@@ -186,13 +196,13 @@ async fn run() -> anyhow::Result<()> {
         }
 
         let path_clone = model_path.clone();
-        let t = tokio::task::spawn_blocking(move || {
-            WhisperTranscriber::new(&path_clone)
-        })
-        .await??;
+        let t = tokio::task::spawn_blocking(move || WhisperTranscriber::new(&path_clone)).await??;
 
         info!("Loaded model '{name}'");
-        transcribers.insert(model, Arc::new(t) as Arc<dyn voime::transcribe::Transcriber>);
+        transcribers.insert(
+            model,
+            Arc::new(t) as Arc<dyn voime::transcribe::Transcriber>,
+        );
     }
 
     if !transcribers.contains_key(&default_model) {
@@ -224,7 +234,7 @@ async fn run() -> anyhow::Result<()> {
         api_token,
         model_pool,
         speaker_store: Arc::new(Mutex::new(SpeakerStore::new(speakers_dir))),
-        llm_config:    Arc::new(RwLock::new(llm_config)),
+        llm_config: Arc::new(RwLock::new(llm_config)),
         live_sessions: Arc::new(DashMap::new()),
         voice_config,
         db_path,

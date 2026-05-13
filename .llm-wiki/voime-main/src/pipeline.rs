@@ -41,22 +41,28 @@ impl PipelineOutput {
 
 /// Connects audio source → VAD → transcription into a single blocking call.
 pub struct Pipeline {
-    config:     PipelineConfig,
-    source:     Box<dyn AudioSource>,
-    vad:        Box<dyn VadProcessor>,
+    config: PipelineConfig,
+    source: Box<dyn AudioSource>,
+    vad: Box<dyn VadProcessor>,
     transcriber: Box<dyn Transcriber>,
     /// Optional per-segment speaker diarizer.
-    diarizer:   Option<SegmentDiarizer>,
+    diarizer: Option<SegmentDiarizer>,
 }
 
 impl Pipeline {
     pub fn new(
-        config:      PipelineConfig,
-        source:      Box<dyn AudioSource>,
-        vad:         Box<dyn VadProcessor>,
+        config: PipelineConfig,
+        source: Box<dyn AudioSource>,
+        vad: Box<dyn VadProcessor>,
         transcriber: Box<dyn Transcriber>,
     ) -> Self {
-        Self { config, source, vad, transcriber, diarizer: None }
+        Self {
+            config,
+            source,
+            vad,
+            transcriber,
+            diarizer: None,
+        }
     }
 
     /// Attach a `SegmentDiarizer` for per-segment speaker identification.
@@ -77,9 +83,9 @@ impl Pipeline {
     pub fn run(mut self, sample_rate: u32) -> Result<PipelineOutput> {
         let max_samples = self.config.max_secs * sample_rate as u64;
         let mut speech_samples: Vec<f32> = Vec::new();
-        let mut all_samples:    Vec<f32> = Vec::new();
-        let mut total_samples:  u64      = 0;
-        let mut gate       = SilenceGate::new(self.config.silence_ms, sample_rate);
+        let mut all_samples: Vec<f32> = Vec::new();
+        let mut total_samples: u64 = 0;
+        let mut gate = SilenceGate::new(self.config.silence_ms, sample_rate);
         let mut ever_spoke = false;
 
         loop {
@@ -89,18 +95,17 @@ impl Pipeline {
             }
 
             let window = match self.source.next_window() {
-                Ok(w)                       => w,
+                Ok(w) => w,
                 Err(CaptureError::EndOfStream) => break,
-                Err(e)                      => return Err(anyhow::anyhow!("{e}")),
+                Err(e) => return Err(anyhow::anyhow!("{e}")),
             };
 
             all_samples.extend_from_slice(&window);
             total_samples += window.len() as u64;
 
-            let vad_event  = self.vad.process_window(&window);
+            let vad_event = self.vad.process_window(&window);
             let gate_event = gate.push_window(&window, 0.01);
-            let rms: f32   = (window.iter().map(|s| s * s).sum::<f32>()
-                / window.len() as f32).sqrt();
+            let rms: f32 = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
 
             let is_speech =
                 matches!(vad_event, VadEvent::Speech | VadEvent::SpeechStart) || rms > 0.01;
@@ -119,9 +124,9 @@ impl Pipeline {
         let (samples_to_transcribe, used_fallback) = if speech_samples.is_empty() {
             if all_samples.is_empty() {
                 return Ok(PipelineOutput {
-                    transcript:  String::new(),
-                    speaker:     None,
-                    segments:    vec![],
+                    transcript: String::new(),
+                    speaker: None,
+                    segments: vec![],
                     duration_ms: 0,
                 });
             }
@@ -143,23 +148,28 @@ impl Pipeline {
             None
         };
 
-        let req  = TranscribeRequest::from_pcm(samples_to_transcribe, sample_rate);
+        let req = TranscribeRequest::from_pcm(samples_to_transcribe, sample_rate);
         let resp = self.transcriber.transcribe(&req)?;
 
         let segments: Vec<VoiceSegment> = resp
             .segments
             .iter()
             .map(|s| VoiceSegment {
-                text:       s.text.clone(),
-                start_ms:   s.start_ms,
-                end_ms:     s.end_ms,
-                speaker:    speaker.clone(),
+                text: s.text.clone(),
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+                speaker: speaker.clone(),
                 confidence: s.confidence,
             })
             .collect();
 
         let transcript = resp.full_text();
 
-        Ok(PipelineOutput { transcript, speaker, segments, duration_ms })
+        Ok(PipelineOutput {
+            transcript,
+            speaker,
+            segments,
+            duration_ms,
+        })
     }
 }

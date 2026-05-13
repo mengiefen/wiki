@@ -83,7 +83,7 @@ pub async fn enroll_speaker(
         }
     }
 
-    let name  = name.ok_or_else(|| AppError::bad_request("missing 'name' field"))?;
+    let name = name.ok_or_else(|| AppError::bad_request("missing 'name' field"))?;
     let bytes = wav_bytes.ok_or_else(|| AppError::bad_request("missing 'audio' field"))?;
 
     // Require a configured embedding model; 503 if absent.

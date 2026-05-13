@@ -36,9 +36,9 @@ pub fn wav_to_pcm(data: &[u8]) -> Result<Vec<f32>> {
 
         hound::SampleFormat::Int => {
             let max = match spec.bits_per_sample {
-                8  => i8::MAX  as f32,
+                8 => i8::MAX as f32,
                 16 => i16::MAX as f32,
-                24 => 8_388_607_f32,   // 2^23 - 1
+                24 => 8_388_607_f32, // 2^23 - 1
                 32 => i32::MAX as f32,
                 bps => bail!("unsupported bit depth: {bps}"),
             };

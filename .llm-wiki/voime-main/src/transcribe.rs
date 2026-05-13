@@ -1,6 +1,6 @@
-use anyhow::Result;
 #[cfg(not(test))]
 use crate::types::Language;
+use anyhow::Result;
 
 /// A single time-aligned text segment returned by the STT engine.
 #[derive(Debug, Clone)]
@@ -66,7 +66,7 @@ pub fn merge_segment_text(segments: &[RawSegment]) -> String {
 /// The `#[cfg(not(test))]` guard keeps unit tests from requiring the model.
 #[cfg(not(test))]
 pub struct WhisperTranscriber {
-    ctx:      whisper_rs::WhisperContext,
+    ctx: whisper_rs::WhisperContext,
     language: Language,
 }
 

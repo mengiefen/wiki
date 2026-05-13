@@ -22,9 +22,9 @@ fn from_file_reads_all_fields() {
     .unwrap();
 
     let cfg = ProviderConfig::from_file(f.path()).unwrap();
-    assert_eq!(cfg.base_url,     "http://myserver:9000/v1");
-    assert_eq!(cfg.model,        "gemma-4-Q4");
-    assert_eq!(cfg.api_key,      "sk-secret");
+    assert_eq!(cfg.base_url, "http://myserver:9000/v1");
+    assert_eq!(cfg.model, "gemma-4-Q4");
+    assert_eq!(cfg.api_key, "sk-secret");
     assert_eq!(cfg.timeout_secs, 60);
 }
 
@@ -42,7 +42,7 @@ fn from_file_applies_defaults_for_missing_optional_fields() {
     .unwrap();
 
     let cfg = ProviderConfig::from_file(f.path()).unwrap();
-    assert_eq!(cfg.api_key,      "no-key");
+    assert_eq!(cfg.api_key, "no-key");
     assert_eq!(cfg.timeout_secs, 30);
 }
 
@@ -103,7 +103,7 @@ fn from_default_locations_returns_err_when_no_file_present() {
     // Run in a temp dir that has no llm.json and override XDG_CONFIG_HOME to
     // another empty dir so neither search location exists.
     let dir = tempfile::tempdir().unwrap();
-    let xdg  = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
 
     // Change working directory for this test via std::env::set_current_dir is
     // not safe across threads — instead we use the explicit-path variant and
@@ -128,11 +128,7 @@ fn from_default_locations_first_found_wins() {
     )
     .unwrap();
 
-    let cfg = ProviderConfig::from_locations(&[
-        dir1.path().join("llm.json"),
-        p2,
-    ])
-    .unwrap();
+    let cfg = ProviderConfig::from_locations(&[dir1.path().join("llm.json"), p2]).unwrap();
     assert_eq!(cfg.base_url, "http://second:8080/v1");
 }
 
@@ -144,8 +140,16 @@ fn from_default_locations_first_file_shadows_second() {
     let p1 = dir1.path().join("llm.json");
     let p2 = dir2.path().join("llm.json");
 
-    std::fs::write(&p1, r#"{"base_url":"http://first:8080/v1","model":"first"}"#).unwrap();
-    std::fs::write(&p2, r#"{"base_url":"http://second:8080/v1","model":"second"}"#).unwrap();
+    std::fs::write(
+        &p1,
+        r#"{"base_url":"http://first:8080/v1","model":"first"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &p2,
+        r#"{"base_url":"http://second:8080/v1","model":"second"}"#,
+    )
+    .unwrap();
 
     let cfg = ProviderConfig::from_locations(&[p1, p2]).unwrap();
     assert_eq!(cfg.model, "first");

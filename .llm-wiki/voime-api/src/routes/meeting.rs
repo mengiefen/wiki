@@ -32,10 +32,7 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-use voime::{
-    session_store,
-    transcribe::TranscribeRequest,
-};
+use voime::{session_store, transcribe::TranscribeRequest};
 
 use crate::{
     audio::le_bytes_to_f32,
@@ -74,7 +71,9 @@ pub async fn ws_meeting(
     ws: WebSocketUpgrade,
 ) -> Result<impl IntoResponse, AppError> {
     if !state.live_sessions.contains_key(&token) {
-        return Err(AppError::not_found(format!("meeting token '{token}' not found")));
+        return Err(AppError::not_found(format!(
+            "meeting token '{token}' not found"
+        )));
     }
     Ok(ws.on_upgrade(move |socket| handle_meeting_ws(socket, state, token)))
 }
@@ -89,8 +88,8 @@ async fn handle_meeting_ws(mut socket: WebSocket, state: Arc<AppState>, token: U
         return;
     };
 
-    let config   = handle.config.clone();
-    let utt_buf  = Arc::clone(&handle.utterances);
+    let config = handle.config.clone();
+    let utt_buf = Arc::clone(&handle.utterances);
     let stop_sig = Arc::clone(&handle.stop);
     let done_sig = Arc::clone(&handle.finished);
 
@@ -98,7 +97,7 @@ async fn handle_meeting_ws(mut socket: WebSocket, state: Arc<AppState>, token: U
         .resolve_model(state.model_pool.default_model())
         .unwrap();
     let transcriber = state.model_pool.get(Some(model)).unwrap();
-    let max_secs    = config.max_secs();
+    let max_secs = config.max_secs();
 
     // Accumulate all PCM in memory.
     let mut pcm_buffer: Vec<f32> = Vec::new();
@@ -156,23 +155,26 @@ async fn handle_meeting_ws(mut socket: WebSocket, state: Arc<AppState>, token: U
                         let text = seg.text.trim().to_string();
                         if !text.is_empty() {
                             utterances.push(ApiUtterance {
-                                raw_text:         text,
-                                polished_text:    None,
-                                speaker:          None,
+                                raw_text: text,
+                                polished_text: None,
+                                speaker: None,
                                 translation_text: None,
-                                start_ms:         offset_ms + seg.start_ms,
-                                end_ms:           offset_ms + seg.end_ms,
-                                confidence:       seg.confidence,
+                                start_ms: offset_ms + seg.start_ms,
+                                end_ms: offset_ms + seg.end_ms,
+                                confidence: seg.confidence,
                             });
                         }
                     }
                 }
                 Err(e) => {
                     let _ = socket
-                        .send(Message::Text(format!(
-                            r#"{{"type":"error","message":{}}}"#,
-                            serde_json::to_string(&e.to_string()).unwrap_or_default()
-                        ).into()))
+                        .send(Message::Text(
+                            format!(
+                                r#"{{"type":"error","message":{}}}"#,
+                                serde_json::to_string(&e.to_string()).unwrap_or_default()
+                            )
+                            .into(),
+                        ))
                         .await;
                 }
             }
@@ -181,8 +183,8 @@ async fn handle_meeting_ws(mut socket: WebSocket, state: Arc<AppState>, token: U
     }
 
     // Persist to session store.
-    let db_path    = state.db_path.clone();
-    let model_str  = format!("{model:?}").to_lowercase();
+    let db_path = state.db_path.clone();
+    let model_str = format!("{model:?}").to_lowercase();
     let utts_clone = utterances.clone();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let ss = session_store::open_at(&db_path, &model_str, "meeting", false)?;
@@ -230,9 +232,9 @@ pub async fn stop_meeting(
         .get(&token)
         .ok_or_else(|| AppError::not_found(format!("meeting token '{token}' not found")))?;
 
-    let stop     = Arc::clone(&handle.stop);
+    let stop = Arc::clone(&handle.stop);
     let finished = Arc::clone(&handle.finished);
-    let utt_buf  = Arc::clone(&handle.utterances);
+    let utt_buf = Arc::clone(&handle.utterances);
     drop(handle);
 
     stop.notify_one();

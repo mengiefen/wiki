@@ -17,9 +17,9 @@ impl PolishLanguage {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::English => "English",
-            Self::Dutch   => "Dutch",
+            Self::Dutch => "Dutch",
             Self::Spanish => "Spanish",
-            Self::Auto    => "English", // Auto falls back to English-style editing
+            Self::Auto => "English", // Auto falls back to English-style editing
         }
     }
 
@@ -106,7 +106,10 @@ pub fn build_polish_messages(raw: &str, opts: PolishOptions) -> Vec<LlmMessage> 
     }
 
     let lang_clause = if opts.language.needs_language_instruction() {
-        format!(" Correct it in {} — do not translate.", opts.language.display_name())
+        format!(
+            " Correct it in {} — do not translate.",
+            opts.language.display_name()
+        )
     } else {
         String::new()
     };
@@ -133,10 +136,14 @@ mod tests {
     fn english_prompt_has_no_language_instruction() {
         let msgs = build_polish_messages("Hello world.", PolishOptions::default());
         let sys = &msgs[0].content;
-        assert!(!sys.contains("do NOT translate"),
-            "English prompt must not inject a language instruction");
-        assert!(!sys.contains("in English"),
-            "English prompt must not inject a language instruction");
+        assert!(
+            !sys.contains("do NOT translate"),
+            "English prompt must not inject a language instruction"
+        );
+        assert!(
+            !sys.contains("in English"),
+            "English prompt must not inject a language instruction"
+        );
     }
 
     // T-P02: Dutch prompt injects language rule in system message.
@@ -145,10 +152,14 @@ mod tests {
         let opts = PolishOptions::default().with_language(PolishLanguage::Dutch);
         let msgs = build_polish_messages("Hallo wereld.", opts);
         let sys = &msgs[0].content;
-        assert!(sys.contains("Dutch"),
-            "system prompt must mention Dutch: {sys}");
-        assert!(sys.contains("do NOT translate"),
-            "system prompt must forbid translation: {sys}");
+        assert!(
+            sys.contains("Dutch"),
+            "system prompt must mention Dutch: {sys}"
+        );
+        assert!(
+            sys.contains("do NOT translate"),
+            "system prompt must forbid translation: {sys}"
+        );
     }
 
     // T-P03: Spanish prompt injects language rule in system message.
@@ -157,7 +168,10 @@ mod tests {
         let opts = PolishOptions::default().with_language(PolishLanguage::Spanish);
         let msgs = build_polish_messages("Hola mundo.", opts);
         let sys = &msgs[0].content;
-        assert!(sys.contains("Spanish"), "system prompt must mention Spanish");
+        assert!(
+            sys.contains("Spanish"),
+            "system prompt must mention Spanish"
+        );
         assert!(sys.contains("do NOT translate"), "must forbid translation");
     }
 
@@ -168,7 +182,10 @@ mod tests {
         let msgs = build_polish_messages("Hallo.", opts);
         let user = &msgs[1].content;
         assert!(user.contains("Dutch"), "user message must reference Dutch");
-        assert!(user.contains("do not translate"), "user message must forbid translation");
+        assert!(
+            user.contains("do not translate"),
+            "user message must forbid translation"
+        );
     }
 
     // T-P05: Auto language behaves like English — no translation guard.
@@ -176,8 +193,10 @@ mod tests {
     fn auto_language_has_no_translation_guard() {
         let opts = PolishOptions::default().with_language(PolishLanguage::Auto);
         let msgs = build_polish_messages("Something.", opts);
-        assert!(!msgs[0].content.contains("do NOT translate"),
-            "Auto mode must not inject a translation guard");
+        assert!(
+            !msgs[0].content.contains("do NOT translate"),
+            "Auto mode must not inject a translation guard"
+        );
     }
 
     // T-P06: Context hint still works alongside a language setting.
@@ -188,16 +207,22 @@ mod tests {
             .with_context_hint("medical consultation");
         let msgs = build_polish_messages("texto.", opts);
         let sys = &msgs[0].content;
-        assert!(sys.contains("medical consultation"), "context hint must appear");
-        assert!(sys.contains("Spanish"), "language instruction must still appear");
+        assert!(
+            sys.contains("medical consultation"),
+            "context hint must appear"
+        );
+        assert!(
+            sys.contains("Spanish"),
+            "language instruction must still appear"
+        );
     }
 
     // T-P07: PolishLanguage::needs_language_instruction contract.
     #[test]
     fn polish_language_needs_instruction_contract() {
         assert!(!PolishLanguage::English.needs_language_instruction());
-        assert!( PolishLanguage::Dutch.needs_language_instruction());
-        assert!( PolishLanguage::Spanish.needs_language_instruction());
+        assert!(PolishLanguage::Dutch.needs_language_instruction());
+        assert!(PolishLanguage::Spanish.needs_language_instruction());
         assert!(!PolishLanguage::Auto.needs_language_instruction());
     }
 

@@ -13,12 +13,7 @@ use serde_json::json;
 
 use voime::transcribe::TranscribeRequest;
 
-use crate::{
-    audio::wav_to_pcm,
-    error::AppError,
-    state::AppState,
-    types::ApiUtterance,
-};
+use crate::{audio::wav_to_pcm, error::AppError, state::AppState, types::ApiUtterance};
 
 pub async fn transcribe(
     State(state): State<Arc<AppState>>,
@@ -65,15 +60,12 @@ pub async fn transcribe(
         })
         .transpose()?;
 
-    let transcriber = state
-        .model_pool
-        .get(requested_model)
-        .ok_or_else(|| {
-            AppError::bad_request(format!(
-                "model '{}' is not loaded in the pool",
-                model_name.as_deref().unwrap_or("<default>")
-            ))
-        })?;
+    let transcriber = state.model_pool.get(requested_model).ok_or_else(|| {
+        AppError::bad_request(format!(
+            "model '{}' is not loaded in the pool",
+            model_name.as_deref().unwrap_or("<default>")
+        ))
+    })?;
 
     // Decode + transcribe in blocking thread (both CPU-bound).
     let utterances = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ApiUtterance>> {
@@ -84,13 +76,13 @@ pub async fn transcribe(
             .segments
             .into_iter()
             .map(|seg| ApiUtterance {
-                raw_text:         seg.text.trim().to_string(),
-                polished_text:    None,
-                speaker:          None,
+                raw_text: seg.text.trim().to_string(),
+                polished_text: None,
+                speaker: None,
                 translation_text: None,
-                start_ms:         seg.start_ms,
-                end_ms:           seg.end_ms,
-                confidence:       seg.confidence,
+                start_ms: seg.start_ms,
+                end_ms: seg.end_ms,
+                confidence: seg.confidence,
             })
             .collect();
         Ok(utts)

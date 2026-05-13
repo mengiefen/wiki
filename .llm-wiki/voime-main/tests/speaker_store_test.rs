@@ -1,8 +1,8 @@
 /// speaker_store tests — pure file I/O, no audio hardware needed.
 #[cfg(test)]
 mod speaker_store_tests {
-    use voime::speaker_store::{SpeakerStore, SpeakerStoreError};
     use tempfile::TempDir;
+    use voime::speaker_store::{SpeakerStore, SpeakerStoreError};
 
     fn store(dir: &TempDir) -> SpeakerStore {
         SpeakerStore::new(dir.path().join("speakers"))

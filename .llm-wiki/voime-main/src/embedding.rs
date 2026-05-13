@@ -59,9 +59,13 @@ impl EmbeddingExtractor for SherpaEmbeddingExtractor {
 /// Cosine similarity in `[−1, 1]`. Returns `0.0` for zero-norm inputs.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let na: f32  = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let nb: f32  = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na * nb) }
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -82,13 +86,16 @@ mod tests {
         let a = vec![1.0f32, 0.0, 0.0];
         let b = vec![0.0f32, 1.0, 0.0];
         let s = cosine_similarity(&a, &b);
-        assert!((s - 0.0).abs() < 1e-5, "orthogonal vectors → sim=0, got {s}");
+        assert!(
+            (s - 0.0).abs() < 1e-5,
+            "orthogonal vectors → sim=0, got {s}"
+        );
     }
 
     #[test]
     fn cosine_zero_vector_no_panic() {
         let zero = vec![0.0f32; 4];
-        let v    = vec![1.0f32, 0.0, 0.0, 0.0];
+        let v = vec![1.0f32, 0.0, 0.0, 0.0];
         assert_eq!(cosine_similarity(&zero, &v), 0.0);
     }
 
@@ -107,16 +114,16 @@ mod tests {
     #[test]
     #[ignore = "requires VOIME_TEST_MODELS_DIR with speakernet model"]
     fn sherpa_extractor_returns_nonzero_dim() {
-        let dir  = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
+        let dir = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
         let path = dir.join("nemo_en_speakerverification_speakernet.onnx");
-        let ext  = super::SherpaEmbeddingExtractor::new(&path).expect("load model");
+        let ext = super::SherpaEmbeddingExtractor::new(&path).expect("load model");
         assert!(ext.embedding_dim() > 0, "embedding_dim must be > 0");
     }
 
     #[test]
     #[ignore = "requires VOIME_TEST_MODELS_DIR with speakernet model"]
     fn sherpa_extractor_consistent_dim_on_two_calls() {
-        let dir  = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
+        let dir = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
         let path = dir.join("nemo_en_speakerverification_speakernet.onnx");
         let mut ext = super::SherpaEmbeddingExtractor::new(&path).expect("load model");
         let samples: Vec<f32> = (0..16000).map(|i| (i as f32 * 0.01).sin()).collect();
@@ -129,7 +136,7 @@ mod tests {
     #[test]
     #[ignore = "requires VOIME_TEST_MODELS_DIR with speakernet model"]
     fn sherpa_extractor_same_signal_high_similarity() {
-        let dir  = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
+        let dir = models_dir().expect("VOIME_TEST_MODELS_DIR not set");
         let path = dir.join("nemo_en_speakerverification_speakernet.onnx");
         let mut ext = super::SherpaEmbeddingExtractor::new(&path).expect("load model");
         let samples: Vec<f32> = (0..16000).map(|i| (i as f32 * 0.05).sin()).collect();

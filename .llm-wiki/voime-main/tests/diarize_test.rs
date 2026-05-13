@@ -8,10 +8,10 @@
 /// (see `#[ignore]` tests in `embedding.rs`).
 #[cfg(test)]
 mod diarize_tests {
+    use tempfile::TempDir;
     use voime::diarize::assign_speaker;
     use voime::embedding::cosine_similarity;
     use voime::speaker_store::SpeakerStore;
-    use tempfile::TempDir;
 
     // ── Cosine similarity (delegated to embedding module) ───────────────────
 

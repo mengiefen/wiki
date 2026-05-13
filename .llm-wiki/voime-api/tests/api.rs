@@ -37,7 +37,10 @@ struct MockTranscriber;
 
 impl Transcriber for MockTranscriber {
     fn transcribe(&self, _req: &TranscribeRequest) -> anyhow::Result<TranscribeResponse> {
-        Ok(TranscribeResponse { segments: vec![], duration_ms: 0 })
+        Ok(TranscribeResponse {
+            segments: vec![],
+            duration_ms: 0,
+        })
     }
 }
 
@@ -352,7 +355,9 @@ async fn stream_start_with_loaded_model_returns_token() {
     assert_eq!(resp.status(), StatusCode::OK);
     let raw = body_bytes(resp).await;
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    let token = body["token"].as_str().expect("token field must be a string");
+    let token = body["token"]
+        .as_str()
+        .expect("token field must be a string");
     // Token must be a valid UUID.
     uuid::Uuid::parse_str(token).expect("token must be a UUID");
 }
@@ -470,5 +475,8 @@ async fn stream_stop_after_start_returns_utterances_array() {
     assert_eq!(resp.status(), StatusCode::OK);
     let raw = body_bytes(resp).await;
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    assert!(body["utterances"].is_array(), "response must contain utterances array");
+    assert!(
+        body["utterances"].is_array(),
+        "response must contain utterances array"
+    );
 }

@@ -22,7 +22,7 @@ use crate::types::ApiUtterance;
 /// Keyed by `WhisperModel` so each model file is opened exactly once, regardless
 /// of how many concurrent streams request it.
 pub struct ModelPool {
-    transcribers:  HashMap<WhisperModel, Arc<dyn Transcriber>>,
+    transcribers: HashMap<WhisperModel, Arc<dyn Transcriber>>,
     default_model: WhisperModel,
 }
 
@@ -31,7 +31,10 @@ impl ModelPool {
         transcribers: HashMap<WhisperModel, Arc<dyn Transcriber>>,
         default_model: WhisperModel,
     ) -> Self {
-        Self { transcribers, default_model }
+        Self {
+            transcribers,
+            default_model,
+        }
     }
 
     /// Return the transcriber for `model`, or the default if `None`.
@@ -75,8 +78,8 @@ impl LiveSessionHandle {
         Self {
             config,
             utterances: Arc::new(Mutex::new(Vec::new())),
-            stop:       Arc::new(Notify::new()),
-            finished:   Arc::new(Notify::new()),
+            stop: Arc::new(Notify::new()),
+            finished: Arc::new(Notify::new()),
         }
     }
 }

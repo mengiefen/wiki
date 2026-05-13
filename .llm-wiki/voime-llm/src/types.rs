@@ -13,15 +13,24 @@ pub struct LlmMessage {
 
 impl LlmMessage {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: content.into() }
+        Self {
+            role: "system".into(),
+            content: content.into(),
+        }
     }
 
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: content.into() }
+        Self {
+            role: "user".into(),
+            content: content.into(),
+        }
     }
 
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: content.into() }
+        Self {
+            role: "assistant".into(),
+            content: content.into(),
+        }
     }
 }
 
@@ -55,6 +64,13 @@ pub struct ProviderConfig {
     /// `None` lets the server decide (usually `auto`, i.e. thinking enabled).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
+    /// Maximum tokens allowed for the think block (Gemma 4 `thinking_budget`).
+    /// Only meaningful when `enable_thinking` is `true`.
+    /// Lower values (e.g. 256) keep tool-call rounds fast; higher values
+    /// (e.g. 1024) allow deeper reasoning for the final plan.
+    /// `None` leaves the budget at the model/server default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<u32>,
 }
 
 impl ProviderConfig {
@@ -71,6 +87,7 @@ impl ProviderConfig {
             timeout_secs: 30,
             temperature: None,
             enable_thinking: None,
+            thinking_budget: None,
         }
     }
 
@@ -108,7 +125,13 @@ impl ProviderConfig {
         self
     }
 
-    // ── Environment loading ────────────────────────────────────────────────
+    /// Limit how many tokens the model may spend on its think block.
+    /// Sets `chat_template_kwargs: {"thinking_budget": tokens}`.
+    pub fn with_thinking_budget(mut self, tokens: u32) -> Self {
+        self.thinking_budget = Some(tokens);
+        self
+    }
+
 
     /// Read config from environment variables:
     ///
@@ -119,17 +142,22 @@ impl ProviderConfig {
     /// | `VOIME_LLM_API_KEY`     | no       | `"no-key"` |
     /// | `VOIME_LLM_TIMEOUT_SECS`| no       | `30`       |
     pub fn from_env() -> anyhow::Result<Self> {
-        let base_url = std::env::var("VOIME_LLM_BASE_URL")
-            .context("VOIME_LLM_BASE_URL not set")?;
-        let model = std::env::var("VOIME_LLM_MODEL")
-            .context("VOIME_LLM_MODEL not set")?;
-        let api_key = std::env::var("VOIME_LLM_API_KEY")
-            .unwrap_or_else(|_| "no-key".into());
+        let base_url = std::env::var("VOIME_LLM_BASE_URL").context("VOIME_LLM_BASE_URL not set")?;
+        let model = std::env::var("VOIME_LLM_MODEL").context("VOIME_LLM_MODEL not set")?;
+        let api_key = std::env::var("VOIME_LLM_API_KEY").unwrap_or_else(|_| "no-key".into());
         let timeout_secs = std::env::var("VOIME_LLM_TIMEOUT_SECS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(30);
-        Ok(Self { base_url, model, api_key, timeout_secs, temperature: None, enable_thinking: None })
+        Ok(Self {
+            base_url,
+            model,
+            api_key,
+            timeout_secs,
+            temperature: None,
+            enable_thinking: None,
+            thinking_budget: None,
+        })
     }
 
     // ── File loading ───────────────────────────────────────────────────────
@@ -150,8 +178,7 @@ impl ProviderConfig {
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("reading llm config {}", path.display()))?;
-        Self::from_json_str(&raw)
-            .with_context(|| format!("parsing llm config {}", path.display()))
+        Self::from_json_str(&raw).with_context(|| format!("parsing llm config {}", path.display()))
     }
 
     /// Try each path in `locations` in order; return the first one that parses
@@ -186,7 +213,9 @@ impl ProviderConfig {
             if unified.exists() {
                 if let Ok(raw) = std::fs::read_to_string(&unified) {
                     #[derive(serde::Deserialize)]
-                    struct Wrapper { llm: Option<serde_json::Value> }
+                    struct Wrapper {
+                        llm: Option<serde_json::Value>,
+                    }
                     if let Ok(w) = serde_json::from_str::<Wrapper>(&raw) {
                         if let Some(llm_val) = w.llm {
                             if let Ok(s) = serde_json::to_string(&llm_val) {
@@ -209,22 +238,24 @@ impl ProviderConfig {
         /// can be deserialised without error, then defaults applied.
         #[derive(Deserialize)]
         struct Partial {
-            base_url:        Option<String>,
-            model:           Option<String>,
-            api_key:         Option<String>,
-            timeout_secs:    Option<u64>,
-            temperature:     Option<f32>,
+            base_url: Option<String>,
+            model: Option<String>,
+            api_key: Option<String>,
+            timeout_secs: Option<u64>,
+            temperature: Option<f32>,
             enable_thinking: Option<bool>,
+            thinking_budget: Option<u32>,
         }
 
         let p: Partial = serde_json::from_str(s).context("invalid JSON")?;
         Ok(Self {
             base_url: p.base_url.context("missing required field 'base_url'")?,
-            model:    p.model   .context("missing required field 'model'")?,
-            api_key:      p.api_key     .unwrap_or_else(|| "no-key".into()),
+            model: p.model.context("missing required field 'model'")?,
+            api_key: p.api_key.unwrap_or_else(|| "no-key".into()),
             timeout_secs: p.timeout_secs.unwrap_or(30),
-            temperature:    p.temperature,
+            temperature: p.temperature,
             enable_thinking: p.enable_thinking,
+            thinking_budget: p.thinking_budget,
         })
     }
 }

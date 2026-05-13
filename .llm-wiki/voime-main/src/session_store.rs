@@ -19,7 +19,7 @@
 //! ```
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -28,32 +28,32 @@ use std::path::{Path, PathBuf};
 /// A row from the `sessions` table (for read-only list endpoints).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRow {
-    pub id:          i64,
-    pub started_at:  String,
-    pub model:       String,
-    pub mode:        String,
+    pub id: i64,
+    pub started_at: String,
+    pub model: String,
+    pub mode: String,
     pub llm_enabled: bool,
 }
 
 /// A row from the `utterances` table (for read-only list endpoints).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtteranceRow {
-    pub id:               i64,
-    pub session_id:       i64,
-    pub recorded_at:      String,
-    pub raw_text:         String,
-    pub polished_text:    Option<String>,
-    pub speaker:          Option<String>,
+    pub id: i64,
+    pub session_id: i64,
+    pub recorded_at: String,
+    pub raw_text: String,
+    pub polished_text: Option<String>,
+    pub speaker: Option<String>,
     pub translation_text: Option<String>,
-    pub start_ms:         i64,
-    pub end_ms:           i64,
-    pub confidence:       f64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub confidence: f64,
 }
 
 /// Opened session handle.  One instance per program run.
 pub struct SessionStore {
-    conn:              Connection,
-    pub session_id:    i64,
+    conn: Connection,
+    pub session_id: i64,
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -79,33 +79,34 @@ impl SessionStore {
     /// - `conf`        — average segment confidence in `[0, 1]`.
     pub fn insert_utterance(
         &self,
-        raw:         &str,
-        polished:    Option<&str>,
-        speaker:     Option<&str>,
+        raw: &str,
+        polished: Option<&str>,
+        speaker: Option<&str>,
         translation: Option<&str>,
-        start_ms:    u64,
-        end_ms:      u64,
-        conf:        f32,
+        start_ms: u64,
+        end_ms: u64,
+        conf: f32,
     ) -> Result<()> {
         let recorded_at = chrono::Utc::now().to_rfc3339();
-        self.conn.execute(
-            "INSERT INTO utterances
+        self.conn
+            .execute(
+                "INSERT INTO utterances
                (session_id, recorded_at, raw_text, polished_text,
                 speaker, translation_text, start_ms, end_ms, confidence)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                self.session_id,
-                recorded_at,
-                raw,
-                polished,
-                speaker,
-                translation,
-                start_ms as i64,
-                end_ms   as i64,
-                f64::from(conf),
-            ],
-        )
-        .context("insert utterance")?;
+                params![
+                    self.session_id,
+                    recorded_at,
+                    raw,
+                    polished,
+                    speaker,
+                    translation,
+                    start_ms as i64,
+                    end_ms as i64,
+                    f64::from(conf),
+                ],
+            )
+            .context("insert utterance")?;
         Ok(())
     }
 
@@ -127,16 +128,15 @@ fn db_path() -> Result<PathBuf> {
     let base = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("voime");
-    std::fs::create_dir_all(&base)
-        .with_context(|| format!("create dir {}", base.display()))?;
+    std::fs::create_dir_all(&base).with_context(|| format!("create dir {}", base.display()))?;
     Ok(base.join("voime.db"))
 }
 
 /// Open (or create) the DB at an explicit path.  Used by production code via
 /// `open()` and directly by tests for hermetic temp-dir isolation.
 pub fn open_at(path: &Path, model: &str, mode: &str, llm_enabled: bool) -> Result<SessionStore> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("open sqlite at {}", path.display()))?;
+    let conn =
+        Connection::open(path).with_context(|| format!("open sqlite at {}", path.display()))?;
 
     // WAL mode: faster concurrent reads, safe on macOS.
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
@@ -224,10 +224,10 @@ fn list_sessions_conn(conn: &Connection) -> Result<Vec<SessionRow>> {
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(SessionRow {
-            id:          r.get(0)?,
-            started_at:  r.get(1)?,
-            model:       r.get(2)?,
-            mode:        r.get(3)?,
+            id: r.get(0)?,
+            started_at: r.get(1)?,
+            model: r.get(2)?,
+            mode: r.get(3)?,
             llm_enabled: r.get::<_, i64>(4)? != 0,
         })
     })?;
@@ -245,16 +245,16 @@ fn get_utterances_conn(conn: &Connection, session_id: i64) -> Result<Vec<Utteran
     )?;
     let rows = stmt.query_map(params![session_id], |r| {
         Ok(UtteranceRow {
-            id:               r.get(0)?,
-            session_id:       r.get(1)?,
-            recorded_at:      r.get(2)?,
-            raw_text:         r.get(3)?,
-            polished_text:    r.get(4)?,
-            speaker:          r.get(5)?,
+            id: r.get(0)?,
+            session_id: r.get(1)?,
+            recorded_at: r.get(2)?,
+            raw_text: r.get(3)?,
+            polished_text: r.get(4)?,
+            speaker: r.get(5)?,
             translation_text: r.get(6)?,
-            start_ms:         r.get(7)?,
-            end_ms:           r.get(8)?,
-            confidence:       r.get(9)?,
+            start_ms: r.get(7)?,
+            end_ms: r.get(8)?,
+            confidence: r.get(9)?,
         })
     })?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -277,7 +277,7 @@ mod tests {
     // T-01 ────────────────────────────────────────────────────────────────────
     #[test]
     fn open_at_creates_file_and_both_tables() {
-        let dir  = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("voime.db");
 
         open_at(&path, "tiny.en", "stream", false).expect("open_at failed");
@@ -308,7 +308,7 @@ mod tests {
     // T-02 ────────────────────────────────────────────────────────────────────
     #[test]
     fn open_at_is_idempotent() {
-        let dir  = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("voime.db");
 
         open_at(&path, "tiny.en", "stream", false).expect("first open failed");
@@ -318,7 +318,7 @@ mod tests {
     // T-03 ────────────────────────────────────────────────────────────────────
     #[test]
     fn new_session_gets_unique_id() {
-        let dir  = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("voime.db");
 
         let s1 = open_at(&path, "tiny.en", "stream", false).unwrap();
@@ -332,10 +332,12 @@ mod tests {
     // T-04 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_raw_only_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
-        store.insert_utterance("hello whisper", None, None, None, 0, 1000, 0.9).unwrap();
+        store
+            .insert_utterance("hello whisper", None, None, None, 0, 1000, 0.9)
+            .unwrap();
 
         let (raw, polished): (String, Option<String>) = store
             .conn
@@ -347,17 +349,28 @@ mod tests {
             .unwrap();
 
         assert_eq!(raw, "hello whisper");
-        assert!(polished.is_none(), "polished_text must be NULL when None passed");
+        assert!(
+            polished.is_none(),
+            "polished_text must be NULL when None passed"
+        );
     }
 
     // T-05 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_polished_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         store
-            .insert_utterance("raw text here", Some("clean polished text"), None, None, 0, 1000, 0.8)
+            .insert_utterance(
+                "raw text here",
+                Some("clean polished text"),
+                None,
+                None,
+                0,
+                1000,
+                0.8,
+            )
             .unwrap();
 
         let (raw, polished): (String, Option<String>) = store
@@ -376,7 +389,7 @@ mod tests {
     // T-06 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_speaker_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         store
@@ -398,7 +411,7 @@ mod tests {
     // T-07 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_timing_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         store
@@ -415,13 +428,13 @@ mod tests {
             .unwrap();
 
         assert_eq!(start, 1500);
-        assert_eq!(end,   3200);
+        assert_eq!(end, 3200);
     }
 
     // T-08 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_confidence_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         store
@@ -438,16 +451,21 @@ mod tests {
             .unwrap();
 
         // f32 → f64 via SQLite REAL: allow small epsilon
-        assert!((conf - 0.42_f64).abs() < 1e-5, "confidence round-trip: got {conf}");
+        assert!(
+            (conf - 0.42_f64).abs() < 1e-5,
+            "confidence round-trip: got {conf}"
+        );
     }
 
     // T-09 ────────────────────────────────────────────────────────────────────
     #[test]
     fn utterance_session_id_matches() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
-        store.insert_utterance("words", None, None, None, 0, 800, 0.6).unwrap();
+        store
+            .insert_utterance("words", None, None, None, 0, 800, 0.6)
+            .unwrap();
 
         let sid: i64 = store
             .conn
@@ -464,12 +482,20 @@ mod tests {
     // T-10 ────────────────────────────────────────────────────────────────────
     #[test]
     fn multiple_utterances_in_one_session() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         for i in 0..3u64 {
             store
-                .insert_utterance(&format!("utterance {i}"), None, None, None, i * 1000, i * 1000 + 900, 0.8)
+                .insert_utterance(
+                    &format!("utterance {i}"),
+                    None,
+                    None,
+                    None,
+                    i * 1000,
+                    i * 1000 + 900,
+                    0.8,
+                )
                 .unwrap();
         }
 
@@ -488,7 +514,7 @@ mod tests {
     // T-11 ────────────────────────────────────────────────────────────────────
     #[test]
     fn sessions_table_records_model_mode_llm() {
-        let dir  = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("voime.db");
         let store = open_at(&path, "base.en", "meeting", true).unwrap();
 
@@ -502,17 +528,19 @@ mod tests {
             .unwrap();
 
         assert_eq!(model, "base.en");
-        assert_eq!(mode,  "meeting");
-        assert_eq!(llm,   1);
+        assert_eq!(mode, "meeting");
+        assert_eq!(llm, 1);
     }
 
     // T-12 ────────────────────────────────────────────────────────────────────
     #[test]
     fn recorded_at_is_valid_iso8601() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
-        store.insert_utterance("something", None, None, None, 0, 400, 0.75).unwrap();
+        store
+            .insert_utterance("something", None, None, None, 0, 400, 0.75)
+            .unwrap();
 
         let recorded_at: String = store
             .conn
@@ -523,18 +551,27 @@ mod tests {
             )
             .unwrap();
 
-        chrono::DateTime::parse_from_rfc3339(&recorded_at)
-            .unwrap_or_else(|e| panic!("recorded_at is not valid RFC-3339: {e} — got: {recorded_at}"));
+        chrono::DateTime::parse_from_rfc3339(&recorded_at).unwrap_or_else(|e| {
+            panic!("recorded_at is not valid RFC-3339: {e} — got: {recorded_at}")
+        });
     }
 
     // T-13 ────────────────────────────────────────────────────────────────────
     #[test]
     fn insert_utterance_translation_stored() {
-        let dir   = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let store = tmp_store(&dir);
 
         store
-            .insert_utterance("hallo wereld", None, None, Some("hello world"), 0, 1000, 0.9)
+            .insert_utterance(
+                "hallo wereld",
+                None,
+                None,
+                Some("hello world"),
+                0,
+                1000,
+                0.9,
+            )
             .unwrap();
 
         let translation: Option<String> = store
@@ -546,8 +583,11 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(translation.as_deref(), Some("hello world"),
-            "translation_text must round-trip through SQLite");
+        assert_eq!(
+            translation.as_deref(),
+            Some("hello world"),
+            "translation_text must round-trip through SQLite"
+        );
     }
 
     // T-14 ────────────────────────────────────────────────────────────────────
@@ -555,7 +595,7 @@ mod tests {
     fn translation_text_column_migration_is_idempotent() {
         // Open the same DB twice — second open must not fail even though the
         // `translation_text` column already exists after the first migration.
-        let dir  = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
         let path = dir.path().join("voime.db");
 
         open_at(&path, "tiny.en", "stream", false).expect("first open failed");

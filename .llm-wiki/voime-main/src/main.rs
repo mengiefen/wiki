@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod followup;
 mod tui;
 mod wizard;
 
@@ -145,12 +146,12 @@ enum ModelArg {
 impl From<ModelArg> for WhisperModel {
     fn from(m: ModelArg) -> Self {
         match m {
-            ModelArg::TinyEn  => WhisperModel::TinyEn,
-            ModelArg::BaseEn  => WhisperModel::BaseEn,
+            ModelArg::TinyEn => WhisperModel::TinyEn,
+            ModelArg::BaseEn => WhisperModel::BaseEn,
             ModelArg::SmallEn => WhisperModel::SmallEn,
-            ModelArg::Tiny    => WhisperModel::Tiny,
-            ModelArg::Base    => WhisperModel::Base,
-            ModelArg::Small   => WhisperModel::Small,
+            ModelArg::Tiny => WhisperModel::Tiny,
+            ModelArg::Base => WhisperModel::Base,
+            ModelArg::Small => WhisperModel::Small,
         }
     }
 }
@@ -262,18 +263,18 @@ fn main() -> Result<()> {
             }
             Some(wz) => {
                 cli.model = match wz.model {
-                    "base.en"  => ModelArg::BaseEn,
+                    "base.en" => ModelArg::BaseEn,
                     "small.en" => ModelArg::SmallEn,
-                    "tiny"     => ModelArg::Tiny,
-                    "base"     => ModelArg::Base,
-                    "small"    => ModelArg::Small,
-                    _          => ModelArg::TinyEn,
+                    "tiny" => ModelArg::Tiny,
+                    "base" => ModelArg::Base,
+                    "small" => ModelArg::Small,
+                    _ => ModelArg::TinyEn,
                 };
-                cli.lang      = wz.language.to_string();
-                cli.llm       = wz.llm;
+                cli.lang = wz.language.to_string();
+                cli.llm = wz.llm;
                 cli.translate = wz.translate;
-                cli.inject    = wz.inject;
-                mic_device    = wz.device;
+                cli.inject = wz.inject;
+                mic_device = wz.device;
             }
         }
     }
@@ -284,10 +285,10 @@ fn main() -> Result<()> {
     // Auto-upgrade an English-only model when a non-English language is chosen.
     if language.requires_multilingual_model() {
         if let Some(upgraded) = match &cli.model {
-            ModelArg::TinyEn  => Some(ModelArg::Tiny),
-            ModelArg::BaseEn  => Some(ModelArg::Base),
+            ModelArg::TinyEn => Some(ModelArg::Tiny),
+            ModelArg::BaseEn => Some(ModelArg::Base),
             ModelArg::SmallEn => Some(ModelArg::Small),
-            _                 => None,
+            _ => None,
         } {
             cli.model = upgraded;
         }
@@ -358,7 +359,10 @@ fn main() -> Result<()> {
             "Recording 10s for  {}…",
             name.as_str().pi_yellow().bold()
         ));
-        let mut src = CpalAudioSource::open(CaptureConfig { device_name: mic_device.clone(), ..CaptureConfig::default() })?;
+        let mut src = CpalAudioSource::open(CaptureConfig {
+            device_name: mic_device.clone(),
+            ..CaptureConfig::default()
+        })?;
         let buf = capture_n_seconds(&mut src, 10)?;
         sp.finish_and_clear();
         let mut extractor = SherpaEmbeddingExtractor::new(&config.embedding_model)
@@ -382,7 +386,9 @@ fn main() -> Result<()> {
         );
         let samples = read_pcm_file(&wav_path)?;
         let sp = pi_spinner("Loading model…");
-        let txr = suppress_stderr(|| WhisperTranscriber::new_with_language(&config.whisper_model_path(), language))?;
+        let txr = suppress_stderr(|| {
+            WhisperTranscriber::new_with_language(&config.whisper_model_path(), language)
+        })?;
         sp.finish_and_clear();
         let sp = pi_spinner("Transcribing…");
         let resp = suppress_stderr(|| {
@@ -420,7 +426,9 @@ fn main() -> Result<()> {
         config.whisper_model.file_name().pi_cyan()
     ));
     let t0 = Instant::now();
-    let txr = suppress_stderr(|| WhisperTranscriber::new_with_language(&config.whisper_model_path(), language))?;
+    let txr = suppress_stderr(|| {
+        WhisperTranscriber::new_with_language(&config.whisper_model_path(), language)
+    })?;
     let load_ms = t0.elapsed().as_millis();
     sp.finish_and_clear();
     pi_ok(&format!(
@@ -431,7 +439,10 @@ fn main() -> Result<()> {
 
     // Open mic + VAD ONCE
     let sp = pi_spinner("Opening microphone…");
-    let mut source = CpalAudioSource::open(CaptureConfig { device_name: mic_device.clone(), ..CaptureConfig::default() })?;
+    let mut source = CpalAudioSource::open(CaptureConfig {
+        device_name: mic_device.clone(),
+        ..CaptureConfig::default()
+    })?;
     let vad = SherpaVad::new(&config.silero_vad_path(), 16_000)?;
     sp.finish_and_clear();
     pi_ok(&format!(
@@ -454,15 +465,15 @@ fn main() -> Result<()> {
 
     // ── Session store (SQLite persistence) ────────────────────────────────────
     let model_for_store = match &cli.model {
-        ModelArg::TinyEn  => "tiny.en",
-        ModelArg::BaseEn  => "base.en",
+        ModelArg::TinyEn => "tiny.en",
+        ModelArg::BaseEn => "base.en",
         ModelArg::SmallEn => "small.en",
-        ModelArg::Tiny    => "tiny",
-        ModelArg::Base    => "base",
-        ModelArg::Small   => "small",
+        ModelArg::Tiny => "tiny",
+        ModelArg::Base => "base",
+        ModelArg::Small => "small",
     };
     let mode_for_store = match &cli.mode {
-        ModeArg::Stream  => "stream",
+        ModeArg::Stream => "stream",
         ModeArg::Meeting => "meeting",
     };
     let store = SessionStore::open(model_for_store, mode_for_store, cli.llm)?;
@@ -495,17 +506,17 @@ fn main() -> Result<()> {
             } else {
                 // Ratatui TUI mode — audio on background thread, TUI on main.
                 let (tui_tx, tui_rx) = std::sync::mpsc::channel::<tui::TuiEvent>();
-                let model_name       = config.whisper_model.file_name().to_string();
-                let silence_ms       = cli.silence_ms;
-                let max_secs         = cli.max_secs;
+                let model_name = config.whisper_model.file_name().to_string();
+                let silence_ms = cli.silence_ms;
+                let max_secs = cli.max_secs;
 
                 // Shared flags toggled by the TUI and read by the audio thread.
                 let paused = Arc::new(AtomicBool::new(false));
                 let llm_on = Arc::new(AtomicBool::new(cli.llm || cli.translate));
 
-                let inject2  = Arc::clone(&inject_active);
-                let paused2  = Arc::clone(&paused);
-                let llm_on2  = Arc::clone(&llm_on);
+                let inject2 = Arc::clone(&inject_active);
+                let paused2 = Arc::clone(&paused);
+                let llm_on2 = Arc::clone(&llm_on);
                 let running2 = Arc::clone(&running);
 
                 std::thread::scope(|sc| -> Result<()> {
@@ -534,7 +545,7 @@ fn main() -> Result<()> {
                             store,
                         )
                     });
-                    tui::run_live(
+                    let utterances = tui::run_live(
                         inject_active,
                         paused,
                         llm_on,
@@ -544,6 +555,7 @@ fn main() -> Result<()> {
                         silence_ms,
                         max_secs,
                     )?;
+                    followup::run_followup(&utterances, llm_client.as_ref())?;
                     Ok(())
                 })?;
             }
@@ -584,14 +596,14 @@ fn main() -> Result<()> {
 /// `llm.filter(|_| llm_on.load(…))` from TUI mode; pass `llm` directly in
 /// JSON mode which has no in-session toggle).
 fn apply_llm<'a>(
-    rt:               &tokio::runtime::Runtime,
-    llm:              Option<&voime_llm::client::OpenAiCompatClient>,
-    raw_text:         &'a str,
-    language:         Language,
-    context_hint:     Option<&str>,
-    translate:        bool,
-    polished_buf:     &'a mut String,
-    translation_buf:  &'a mut String,
+    rt: &tokio::runtime::Runtime,
+    llm: Option<&voime_llm::client::OpenAiCompatClient>,
+    raw_text: &'a str,
+    language: Language,
+    context_hint: Option<&str>,
+    translate: bool,
+    polished_buf: &'a mut String,
+    translation_buf: &'a mut String,
 ) -> (&'a str, Option<&'a str>) {
     use voime_llm::{
         polish::{build_polish_messages, PolishLanguage, PolishOptions},
@@ -600,24 +612,33 @@ fn apply_llm<'a>(
     };
 
     let polish_lang = match language {
-        Language::Dutch   => PolishLanguage::Dutch,
+        Language::Dutch => PolishLanguage::Dutch,
         Language::Spanish => PolishLanguage::Spanish,
-        Language::Auto    => PolishLanguage::Auto,
-        _                 => PolishLanguage::English,
+        Language::Auto => PolishLanguage::Auto,
+        _ => PolishLanguage::English,
     };
 
     // ── Polish ────────────────────────────────────────────────────────────
     let display: &str = if let Some(client) = llm {
         if !raw_text.is_empty() && !is_whisper_noise(raw_text) {
             let mut opts = PolishOptions::default().with_language(polish_lang);
-            if let Some(h) = context_hint { opts = opts.with_context_hint(h); }
+            if let Some(h) = context_hint {
+                opts = opts.with_context_hint(h);
+            }
             let msgs = build_polish_messages(raw_text, opts);
             match rt.block_on(client.complete(msgs)) {
-                Ok(p) => { *polished_buf = p; polished_buf.trim() }
+                Ok(p) => {
+                    *polished_buf = p;
+                    polished_buf.trim()
+                }
                 Err(_) => raw_text,
             }
-        } else { raw_text }
-    } else { raw_text };
+        } else {
+            raw_text
+        }
+    } else {
+        raw_text
+    };
 
     // ── Translate ─────────────────────────────────────────────────────────
     let translation: Option<&str> = if translate
@@ -627,17 +648,24 @@ fn apply_llm<'a>(
     {
         if let Some(client) = llm {
             let tr_lang = match language {
-                Language::Dutch   => PolishLanguage::Dutch,
+                Language::Dutch => PolishLanguage::Dutch,
                 Language::Spanish => PolishLanguage::Spanish,
-                _                 => PolishLanguage::Auto,
+                _ => PolishLanguage::Auto,
             };
             let msgs = build_translate_messages(display, tr_lang);
             match rt.block_on(client.complete(msgs)) {
-                Ok(t) => { *translation_buf = t; Some(translation_buf.trim()) }
+                Ok(t) => {
+                    *translation_buf = t;
+                    Some(translation_buf.trim())
+                }
                 Err(_) => None,
             }
-        } else { None }
-    } else { None };
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     (display, translation)
 }
@@ -673,8 +701,10 @@ fn stream_loop_json(
 
     // Load the embedding extractor once (only if we have enrolled speakers).
     let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
-        Some(SherpaEmbeddingExtractor::new(embedding_model)
-            .context("failed to load speaker embedding model")?)
+        Some(
+            SherpaEmbeddingExtractor::new(embedding_model)
+                .context("failed to load speaker embedding model")?,
+        )
     } else {
         None
     };
@@ -690,34 +720,52 @@ fn stream_loop_json(
         let mut last_vad_at: Option<Instant> = None;
 
         'collect: loop {
-            if !running.load(Ordering::SeqCst) { break; }
-            if buf.len() >= MAX_SPEECH_SAMPLES  { break; }
+            if !running.load(Ordering::SeqCst) {
+                break;
+            }
+            if buf.len() >= MAX_SPEECH_SAMPLES {
+                break;
+            }
             let window = match source.next_window() {
-                Ok(w)  => w,
+                Ok(w) => w,
                 Err(CaptureError::EndOfStream) => break,
                 Err(e) => return Err(anyhow::anyhow!("{e}")),
             };
             let vad_ev = vad.process_window(&window);
             let is_speech = matches!(vad_ev, VadEvent::Speech | VadEvent::SpeechStart);
-            if is_speech { spoke = true; last_vad_at = Some(Instant::now()); }
-            if spoke { buf.extend_from_slice(&window); }
+            if is_speech {
+                spoke = true;
+                last_vad_at = Some(Instant::now());
+            }
+            if spoke {
+                buf.extend_from_slice(&window);
+            }
             if spoke {
                 let silence = last_vad_at.map_or(VAD_END_SECS + 1.0, |t| t.elapsed().as_secs_f64());
-                if silence >= VAD_END_SECS { break 'collect; }
+                if silence >= VAD_END_SECS {
+                    break 'collect;
+                }
             }
         }
 
         if buf.is_empty() {
-            if once { break; }
+            if once {
+                break;
+            }
             continue;
         }
 
         let speaker: Option<String> = match (speakers, extractor.as_mut()) {
-            (Some(store), Some(ext)) => ext.extract(&buf, 16_000).ok()
+            (Some(store), Some(ext)) => ext
+                .extract(&buf, 16_000)
+                .ok()
                 .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
             _ => None,
         };
-        let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
+        let req = TranscribeRequest {
+            samples: buf,
+            sample_rate: 16_000,
+        };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
 
         match res {
@@ -727,7 +775,7 @@ fn stream_loop_json(
                 let raw = strip_whisper_artefacts(r.full_text().trim());
                 let raw_text = raw.trim();
 
-                let mut polished_buf  = String::new();
+                let mut polished_buf = String::new();
                 let mut translation_buf = String::new();
                 let (text, translation) = apply_llm(
                     &rt,
@@ -740,13 +788,18 @@ fn stream_loop_json(
                     &mut translation_buf,
                 );
 
-                if inject_active.load(Ordering::SeqCst) && !text.is_empty() && !is_whisper_noise(text) {
+                if inject_active.load(Ordering::SeqCst)
+                    && !text.is_empty()
+                    && !is_whisper_noise(text)
+                {
                     inject_transcript(text, inject_suffix, inject_delay);
                 }
 
                 let mut out = to_pipeline_output(r);
                 out.speaker = speaker.clone();
-                for seg in &mut out.segments { seg.speaker = speaker.clone(); }
+                for seg in &mut out.segments {
+                    seg.speaker = speaker.clone();
+                }
 
                 // ── persist utterance ─────────────────────────────────────
                 let avg_conf: f32 = if out.segments.is_empty() {
@@ -755,8 +808,11 @@ fn stream_loop_json(
                     out.segments.iter().map(|s| s.confidence).sum::<f32>()
                         / out.segments.len() as f32
                 };
-                let polished_to_store: Option<&str> =
-                    if llm.is_some() && text != raw_text { Some(text) } else { None };
+                let polished_to_store: Option<&str> = if llm.is_some() && text != raw_text {
+                    Some(text)
+                } else {
+                    None
+                };
                 let _ = store.insert_utterance(
                     raw_text,
                     polished_to_store,
@@ -773,7 +829,9 @@ fn stream_loop_json(
             }
         }
 
-        if once || !running.load(Ordering::SeqCst) { break; }
+        if once || !running.load(Ordering::SeqCst) {
+            break;
+        }
     }
 
     Ok(())
@@ -813,8 +871,10 @@ fn stream_audio(
 
     // Load the embedding extractor once (only if we have enrolled speakers).
     let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
-        Some(SherpaEmbeddingExtractor::new(embedding_model)
-            .context("failed to load speaker embedding model")?)
+        Some(
+            SherpaEmbeddingExtractor::new(embedding_model)
+                .context("failed to load speaker embedding model")?,
+        )
     } else {
         None
     };
@@ -826,7 +886,8 @@ fn stream_audio(
     // (~32 ms), so 16 windows ≈ 512 ms.
     const PREROLL_WINDOWS: usize = 16;
     let mut utt_idx: u32 = 0;
-    let mut preroll: std::collections::VecDeque<Vec<f32>> = std::collections::VecDeque::with_capacity(PREROLL_WINDOWS + 1);
+    let mut preroll: std::collections::VecDeque<Vec<f32>> =
+        std::collections::VecDeque::with_capacity(PREROLL_WINDOWS + 1);
 
     'outer: while running.load(Ordering::SeqCst) {
         // When paused, drain one audio window (to avoid buffer build-up) and retry.
@@ -840,11 +901,17 @@ fn stream_audio(
         let mut last_vad_at: Option<Instant> = None;
 
         'collect: loop {
-            if !running.load(Ordering::SeqCst) { break; }
-            if paused.load(Ordering::SeqCst)   { break; } // abort collect if paused mid-utterance
-            if buf.len() >= MAX_SPEECH_SAMPLES  { break; }
+            if !running.load(Ordering::SeqCst) {
+                break;
+            }
+            if paused.load(Ordering::SeqCst) {
+                break;
+            } // abort collect if paused mid-utterance
+            if buf.len() >= MAX_SPEECH_SAMPLES {
+                break;
+            }
             let window = match source.next_window() {
-                Ok(w)  => w,
+                Ok(w) => w,
                 Err(CaptureError::EndOfStream) => break,
                 Err(e) => {
                     let _ = tx.send(tui::TuiEvent::Done);
@@ -856,7 +923,9 @@ fn stream_audio(
             if is_speech {
                 if !spoke {
                     // Flush pre-roll into buf so the word onset isn't clipped.
-                    for pre in preroll.drain(..) { buf.extend_from_slice(&pre); }
+                    for pre in preroll.drain(..) {
+                        buf.extend_from_slice(&pre);
+                    }
                     let _ = tx.send(tui::TuiEvent::Recording);
                 }
                 spoke = true;
@@ -866,28 +935,39 @@ fn stream_audio(
                 buf.extend_from_slice(&window);
             } else {
                 // Still in silence — maintain a rolling pre-roll window.
-                if preroll.len() == PREROLL_WINDOWS { preroll.pop_front(); }
+                if preroll.len() == PREROLL_WINDOWS {
+                    preroll.pop_front();
+                }
                 preroll.push_back(window.to_vec());
             }
             if spoke {
                 let silence = last_vad_at.map_or(VAD_END_SECS + 1.0, |t| t.elapsed().as_secs_f64());
-                if silence >= VAD_END_SECS { break 'collect; }
+                if silence >= VAD_END_SECS {
+                    break 'collect;
+                }
             }
         }
 
         if buf.is_empty() {
-            if once { break 'outer; }
+            if once {
+                break 'outer;
+            }
             continue;
         }
 
         let _ = tx.send(tui::TuiEvent::Transcribing);
 
         let speaker: Option<String> = match (speakers, extractor.as_mut()) {
-            (Some(store), Some(ext)) => ext.extract(&buf, 16_000).ok()
+            (Some(store), Some(ext)) => ext
+                .extract(&buf, 16_000)
+                .ok()
                 .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
             _ => None,
         };
-        let req = TranscribeRequest { samples: buf, sample_rate: 16_000 };
+        let req = TranscribeRequest {
+            samples: buf,
+            sample_rate: 16_000,
+        };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
 
         match res {
@@ -898,7 +978,7 @@ fn stream_audio(
 
                 // Pre-filter llm by llm_on so apply_llm is unaware of the toggle.
                 let llm_gated = llm.filter(|_| llm_on.load(Ordering::SeqCst));
-                let mut polished_buf    = String::new();
+                let mut polished_buf = String::new();
                 let mut translation_buf = String::new();
                 let (new_text, translation) = apply_llm(
                     &rt,
@@ -911,7 +991,10 @@ fn stream_audio(
                     &mut translation_buf,
                 );
 
-                if inject_active.load(Ordering::SeqCst) && !new_text.is_empty() && !is_whisper_noise(new_text) {
+                if inject_active.load(Ordering::SeqCst)
+                    && !new_text.is_empty()
+                    && !is_whisper_noise(new_text)
+                {
                     inject_transcript(new_text, inject_suffix, inject_delay);
                 }
 
@@ -924,11 +1007,14 @@ fn stream_audio(
                             / r.segments.len() as f32
                     };
                     let start_ms = r.segments.first().map_or(0, |s| s.start_ms);
-                    let end_ms   = r.segments.last().map_or(r.duration_ms, |s| s.end_ms);
+                    let end_ms = r.segments.last().map_or(r.duration_ms, |s| s.end_ms);
 
                     // ── persist utterance ─────────────────────────────────
-                    let polished_to_store: Option<&str> =
-                        if llm.is_some() && new_text != raw_text { Some(new_text) } else { None };
+                    let polished_to_store: Option<&str> = if llm.is_some() && new_text != raw_text {
+                        Some(new_text)
+                    } else {
+                        None
+                    };
                     let _ = store.insert_utterance(
                         raw_text,
                         polished_to_store,
@@ -940,12 +1026,12 @@ fn stream_audio(
                     );
 
                     let utt = tui::Utterance {
-                        idx:         utt_idx,
-                        text:        new_text.to_string(),
-                        speaker:     speaker.clone(),
+                        idx: utt_idx,
+                        text: new_text.to_string(),
+                        speaker: speaker.clone(),
                         start_ms,
                         end_ms,
-                        conf:        avg_conf,
+                        conf: avg_conf,
                         translation: translation.map(|s| s.to_string()),
                     };
                     if tx.send(tui::TuiEvent::Utterance(utt)).is_err() {
@@ -955,7 +1041,9 @@ fn stream_audio(
             }
         }
 
-        if once || !running.load(Ordering::SeqCst) { break 'outer; }
+        if once || !running.load(Ordering::SeqCst) {
+            break 'outer;
+        }
     }
 
     let _ = tx.send(tui::TuiEvent::Done);
@@ -1115,8 +1203,10 @@ fn meeting_loop(
 ) -> Result<()> {
     // Load the embedding extractor once (only if we have enrolled speakers).
     let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
-        Some(SherpaEmbeddingExtractor::new(embedding_model)
-            .context("failed to load speaker embedding model")?)
+        Some(
+            SherpaEmbeddingExtractor::new(embedding_model)
+                .context("failed to load speaker embedding model")?,
+        )
     } else {
         None
     };
@@ -1206,7 +1296,9 @@ fn meeting_loop(
             };
             // Identify speaker for this chunk.
             let chunk_speaker: Option<String> = match (speakers, extractor.as_mut()) {
-                (Some(store), Some(ext)) => ext.extract(&buf[chunk_start..chunk_end], 16_000).ok()
+                (Some(store), Some(ext)) => ext
+                    .extract(&buf[chunk_start..chunk_end], 16_000)
+                    .ok()
                     .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
                 _ => None,
             };

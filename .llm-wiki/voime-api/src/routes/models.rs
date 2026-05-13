@@ -33,9 +33,9 @@ const ALL_MODELS: &[WhisperModel] = &[
 
 #[derive(Serialize)]
 struct ModelInfo {
-    name:    &'static str,
-    status:  &'static str,
-    loaded:  bool,
+    name: &'static str,
+    status: &'static str,
+    loaded: bool,
     size_mb: u64,
 }
 
@@ -55,16 +55,17 @@ pub async fn list_models(
                 let mgr = ModelManager::new(cfg).expect("ModelManager::new");
                 let status_str = match mgr.model_status() {
                     ModelStatus::Present => "present",
-                    ModelStatus::Missing  => "missing",
-                    ModelStatus::Corrupt  => "corrupt",
+                    ModelStatus::Missing => "missing",
+                    ModelStatus::Corrupt => "corrupt",
                 };
-                let size_mb = voice_config.models_dir
+                let size_mb = voice_config
+                    .models_dir
                     .join(m.file_name())
                     .metadata()
                     .map(|md| md.len() / 1_048_576)
                     .unwrap_or(0);
                 ModelInfo {
-                    name:   model_name(m),
+                    name: model_name(m),
                     status: status_str,
                     loaded: loaded.contains(&m),
                     size_mb,
@@ -87,10 +88,7 @@ pub async fn ensure_model(
     let model = WhisperModel::from_str(&name)
         .ok_or_else(|| AppError::not_found(format!("unknown model '{name}'")))?;
 
-    let cfg = VoiceConfig::default_with_model_and_language(
-        model,
-        state.voice_config.language,
-    );
+    let cfg = VoiceConfig::default_with_model_and_language(model, state.voice_config.language);
     // Copy models_dir from shared config so downloads land in the right place.
     let cfg = VoiceConfig {
         models_dir: state.voice_config.models_dir.clone(),
@@ -125,11 +123,11 @@ pub async fn ensure_model(
 
 fn model_name(m: WhisperModel) -> &'static str {
     match m {
-        WhisperModel::TinyEn  => "tiny.en",
-        WhisperModel::BaseEn  => "base.en",
+        WhisperModel::TinyEn => "tiny.en",
+        WhisperModel::BaseEn => "base.en",
         WhisperModel::SmallEn => "small.en",
-        WhisperModel::Tiny    => "tiny",
-        WhisperModel::Base    => "base",
-        WhisperModel::Small   => "small",
+        WhisperModel::Tiny => "tiny",
+        WhisperModel::Base => "base",
+        WhisperModel::Small => "small",
     }
 }

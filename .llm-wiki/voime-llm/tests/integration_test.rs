@@ -31,7 +31,10 @@ async fn server_responds_to_simple_ping() {
         .await
         .expect("server should respond");
 
-    assert!(!reply.trim().is_empty(), "expected non-empty reply, got: {reply:?}");
+    assert!(
+        !reply.trim().is_empty(),
+        "expected non-empty reply, got: {reply:?}"
+    );
     println!("ping reply: {reply}");
 }
 
@@ -42,7 +45,10 @@ async fn server_respects_system_prompt() {
         LlmMessage::system("You are a pirate. Every response must start with AHOY."),
         LlmMessage::user("How are you?"),
     ];
-    let reply = client().complete(msgs).await.expect("server should respond");
+    let reply = client()
+        .complete(msgs)
+        .await
+        .expect("server should respond");
     println!("pirate reply: {reply}");
     assert!(!reply.trim().is_empty());
 }
@@ -52,15 +58,23 @@ async fn server_respects_system_prompt() {
 async fn polish_corrects_spelling_without_adding_content() {
     let raw = "the quikc brown fox jumpd ovr the lasy dog";
     let msgs = build_polish_messages(raw, PolishOptions::default());
-    let polished = client().complete(msgs).await.expect("server should respond");
+    let polished = client()
+        .complete(msgs)
+        .await
+        .expect("server should respond");
 
     println!("raw:      {raw}");
     println!("polished: {polished}");
 
-    assert!(polished.to_lowercase().contains("fox"),
-        "polished transcript should still contain 'fox': {polished}");
-    assert_ne!(polished.trim().to_lowercase(), raw.to_lowercase(),
-        "expected spelling fixes");
+    assert!(
+        polished.to_lowercase().contains("fox"),
+        "polished transcript should still contain 'fox': {polished}"
+    );
+    assert_ne!(
+        polished.trim().to_lowercase(),
+        raw.to_lowercase(),
+        "expected spelling fixes"
+    );
 }
 
 #[tokio::test]
@@ -68,11 +82,20 @@ async fn polish_corrects_spelling_without_adding_content() {
 async fn polish_preserves_speaker_labels() {
     let raw = "Alice: i wnt to go to the store\nBob: thats a grate idea";
     let opts = PolishOptions::default().with_speakers(vec!["Alice".into(), "Bob".into()]);
-    let polished = client().complete(build_polish_messages(raw, opts)).await.unwrap();
+    let polished = client()
+        .complete(build_polish_messages(raw, opts))
+        .await
+        .unwrap();
 
     println!("polished:\n{polished}");
-    assert!(polished.contains("Alice"), "speaker 'Alice' must be preserved: {polished}");
-    assert!(polished.contains("Bob"),   "speaker 'Bob' must be preserved: {polished}");
+    assert!(
+        polished.contains("Alice"),
+        "speaker 'Alice' must be preserved: {polished}"
+    );
+    assert!(
+        polished.contains("Bob"),
+        "speaker 'Bob' must be preserved: {polished}"
+    );
 }
 
 // ── Streaming ─────────────────────────────────────────────────────────────────
@@ -124,4 +147,3 @@ async fn stream_and_complete_produce_equivalent_content() {
     assert!(!full.is_empty());
     assert!(!streamed.is_empty());
 }
-

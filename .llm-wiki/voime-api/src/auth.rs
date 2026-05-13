@@ -94,10 +94,8 @@ fn err_401(www_auth: &'static str, code: &str, message: &str) -> Response {
         "error": { "code": code, "message": message }
     }));
     let mut resp = (StatusCode::UNAUTHORIZED, body).into_response();
-    resp.headers_mut().insert(
-        header::WWW_AUTHENTICATE,
-        HeaderValue::from_static(www_auth),
-    );
+    resp.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(www_auth));
     resp
 }
 
@@ -123,16 +121,16 @@ mod tests {
 
     fn map_with_auth(value: &str) -> HeaderMap {
         let mut m = HeaderMap::new();
-        m.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_str(value).unwrap(),
-        );
+        m.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
         m
     }
 
     #[test]
     fn no_header_is_missing() {
-        assert!(matches!(extract_bearer(&HeaderMap::new()), Err(AuthError::Missing)));
+        assert!(matches!(
+            extract_bearer(&HeaderMap::new()),
+            Err(AuthError::Missing)
+        ));
     }
 
     #[test]

@@ -25,8 +25,7 @@ fn llamacpp_default_base_url() {
 
 #[test]
 fn custom_base_url_overrides_default() {
-    let cfg = Presets::ollama("phi4")
-        .with_base_url("http://192.168.1.10:11434/v1");
+    let cfg = Presets::ollama("phi4").with_base_url("http://192.168.1.10:11434/v1");
     assert_eq!(cfg.base_url, "http://192.168.1.10:11434/v1");
 }
 
@@ -44,11 +43,7 @@ fn custom_timeout() {
 
 #[test]
 fn openai_compatible_preset_stores_all_fields() {
-    let cfg = Presets::openai_compatible(
-        "http://groq.example.com/v1",
-        "llama3-70b",
-        "gsk_test",
-    );
+    let cfg = Presets::openai_compatible("http://groq.example.com/v1", "llama3-70b", "gsk_test");
     assert_eq!(cfg.base_url, "http://groq.example.com/v1");
     assert_eq!(cfg.model, "llama3-70b");
     assert_eq!(cfg.api_key, "gsk_test");
@@ -75,8 +70,8 @@ fn from_env_reads_variables() {
 
     assert_eq!(cfg.base_url, "http://test:8080/v1");
     assert_eq!(cfg.model, "test-model");
-    assert_eq!(cfg.api_key, "no-key");   // default
-    assert_eq!(cfg.timeout_secs, 30);    // default
+    assert_eq!(cfg.api_key, "no-key"); // default
+    assert_eq!(cfg.timeout_secs, 30); // default
 }
 
 #[test]

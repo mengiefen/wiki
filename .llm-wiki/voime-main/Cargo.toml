@@ -80,13 +80,18 @@ crossterm = "0.29"
 # Setup wizard TUI
 ratatui = "0.30"
 
+# Follow-up wizard — single-line path input
+tui-input = { version = "0.10", features = ["crossterm"] }
+# Follow-up wizard — multi-line context textarea
+tui-textarea = { version = "0.7", features = ["crossterm"] }
+# Follow-up wizard — agentic planning loop
+voime-runtime = { path = "../voime-runtime" }
+# Compatibility layer for follow-up wizard input widgets
+crossterm_compat = { package = "crossterm", version = "0.28" }
+ratatui_compat = { package = "ratatui", version = "0.29" }
+
 [build-dependencies]
 # whisper-rs compiles whisper.cpp via cmake; nothing extra needed here
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
 
 [dev-dependencies]
 cpal = "0.17"

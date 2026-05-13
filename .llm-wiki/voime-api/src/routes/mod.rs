@@ -60,7 +60,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Speakers
         .route("/speakers", get(speakers::list_speakers))
         .route("/speakers", post(speakers::enroll_speaker))
-        .route("/speakers/{id}/embeddings", put(speakers::add_speaker_embedding))
+        .route(
+            "/speakers/{id}/embeddings",
+            put(speakers::add_speaker_embedding),
+        )
         .route("/speakers/{id}", delete(speakers::delete_speaker))
         // Transcribe
         .route("/transcribe", post(transcribe::transcribe))

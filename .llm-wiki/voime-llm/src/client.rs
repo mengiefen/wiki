@@ -13,6 +13,7 @@ use futures::{stream::BoxStream, StreamExt};
 
 use crate::{
     provider::LlmProvider,
+    tool_types::{ChatResponse, ConversationMessage, ToolCall, ToolSpec},
     types::{LlmMessage, ProviderConfig},
 };
 
@@ -29,16 +30,17 @@ use crate::{
 /// Anthropic and Gemini require their own structs (different wire protocols).
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
-    client:          Client<OpenAIConfig>,
+    client: Client<OpenAIConfig>,
     /// Raw reqwest client used when llama.cpp-specific extra fields are needed
     /// (e.g. `chat_template_kwargs` for thinking control), which async-openai
     /// does not expose.
-    http:            reqwest::Client,
-    base_url:        String,
-    api_key:         String,
-    model:           String,
-    temperature:     Option<f32>,
+    http: reqwest::Client,
+    base_url: String,
+    api_key: String,
+    model: String,
+    temperature: Option<f32>,
     enable_thinking: Option<bool>,
+    thinking_budget: Option<u32>,
 }
 
 impl OpenAiCompatClient {
@@ -56,21 +58,26 @@ impl OpenAiCompatClient {
         Self {
             client: Client::with_config(openai_cfg).with_http_client(http.clone()),
             http,
-            base_url:        cfg.base_url,
-            api_key:         cfg.api_key,
-            model:           cfg.model,
-            temperature:     cfg.temperature,
+            base_url: cfg.base_url,
+            api_key: cfg.api_key,
+            model: cfg.model,
+            temperature: cfg.temperature,
             enable_thinking: cfg.enable_thinking,
+            thinking_budget: cfg.thinking_budget,
         }
     }
 
     // ── Raw JSON path (used when chat_template_kwargs is needed) ──────────
 
     /// Returns the base URL this client is configured to use.
-    pub fn base_url(&self) -> &str { &self.base_url }
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
 
     /// Returns the model name this client is configured to use.
-    pub fn model(&self) -> &str { &self.model }
+    pub fn model(&self) -> &str {
+        &self.model
+    }
 
     /// POST a raw JSON body to `/v1/chat/completions`.
     /// Used when `enable_thinking` is set, since `async-openai` has no typed
@@ -90,7 +97,11 @@ impl OpenAiCompatClient {
             body["temperature"] = serde_json::json!(t);
         }
         if let Some(thinking) = self.enable_thinking {
-            body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": thinking});
+            let mut kwargs = serde_json::json!({"enable_thinking": thinking});
+            if let Some(budget) = self.thinking_budget {
+                kwargs["thinking_budget"] = serde_json::json!(budget);
+            }
+            body["chat_template_kwargs"] = kwargs;
         }
 
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
@@ -134,11 +145,15 @@ impl LlmProvider for OpenAiCompatClient {
         }
 
         let mut builder = CreateChatCompletionRequestArgs::default();
-        builder.model(&self.model).messages(build_chat_messages(messages)?);
+        builder
+            .model(&self.model)
+            .messages(build_chat_messages(messages)?);
         if let Some(t) = self.temperature {
             builder.temperature(t);
         }
-        let request = builder.build().context("building chat completion request")?;
+        let request = builder
+            .build()
+            .context("building chat completion request")?;
 
         let response: CreateChatCompletionResponse = self
             .client
@@ -162,7 +177,9 @@ impl LlmProvider for OpenAiCompatClient {
         messages: Vec<LlmMessage>,
     ) -> Result<BoxStream<'static, Result<String>>> {
         let mut builder = CreateChatCompletionRequestArgs::default();
-        builder.model(&self.model).messages(build_chat_messages(messages)?);
+        builder
+            .model(&self.model)
+            .messages(build_chat_messages(messages)?);
         if let Some(t) = self.temperature {
             builder.temperature(t);
         }
@@ -194,15 +211,198 @@ impl LlmProvider for OpenAiCompatClient {
 
         Ok(boxed)
     }
+
+    async fn complete_with_tools(
+        &self,
+        messages: &[ConversationMessage],
+        tools: &[ToolSpec],
+    ) -> Result<ChatResponse> {
+        let msgs_json: Vec<serde_json::Value> = messages.iter().map(conv_msg_to_json).collect();
+        let tools_json: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters
+                    }
+                })
+            })
+            .collect();
+
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": msgs_json,
+        });
+        if !tools_json.is_empty() {
+            body["tools"] = serde_json::json!(tools_json);
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        if let Some(t) = self.temperature {
+            body["temperature"] = serde_json::json!(t);
+        }
+        if let Some(thinking) = self.enable_thinking {
+            let mut kwargs = serde_json::json!({"enable_thinking": thinking});
+            if let Some(budget) = self.thinking_budget {
+                kwargs["thinking_budget"] = serde_json::json!(budget);
+            }
+            body["chat_template_kwargs"] = kwargs;
+        }
+
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .context("POST /v1/chat/completions")?;
+        let status = resp.status();
+        let text = resp.text().await.context("reading response body")?;
+        if !status.is_success() {
+            anyhow::bail!("{status}: {text}");
+        }
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text).context("parsing response JSON")?;
+        let msg = &parsed["choices"][0]["message"];
+
+        // Gemma 4 returns chain-of-thought in `reasoning_content` and the answer in `content`.
+        // Fall back to `reasoning_content` only when `content` is absent/empty AND no tool calls.
+        let content = msg["content"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                msg["reasoning_content"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let tool_calls = msg["tool_calls"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|tc| {
+                        Some(ToolCall {
+                            id: tc["id"].as_str()?.to_owned(),
+                            name: tc["function"]["name"].as_str()?.to_owned(),
+                            arguments: tc["function"]["arguments"].as_str()?.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(ChatResponse {
+            text: content,
+            tool_calls,
+        })
+    }
+}
+
+/// Integration tests that require a running llama.cpp (or OpenAI-compat) instance.
+/// Run with:  VOIME_TEST_LLM=1 cargo test -p voime-llm -- --ignored
+#[cfg(test)]
+mod real_model_tests {
+    use super::*;
+    use crate::{presets::Presets, types::ProviderConfig};
+
+    fn skip_unless_real_llm() -> bool {
+        std::env::var("VOIME_TEST_LLM").unwrap_or_default() != "1"
+    }
+
+    fn load_client() -> OpenAiCompatClient {
+        // Try config file first, fall back to llama.cpp default
+        let cfg = ProviderConfig::from_default_locations()
+            .unwrap_or_else(|_| Presets::llamacpp("unsloth/gemma-4-E2B-it-GGUF:Q4_K_M"));
+        OpenAiCompatClient::new(cfg)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires VOIME_TEST_LLM=1 and running llama.cpp"]
+    async fn test_real_complete_with_tools_text_response() {
+        if skip_unless_real_llm() {
+            return;
+        }
+        let client = load_client();
+        let msgs = vec![ConversationMessage::User(
+            "Reply with exactly: OK".to_string(),
+        )];
+        let resp = client.complete_with_tools(&msgs, &[]).await.unwrap();
+        assert!(
+            resp.text.is_some(),
+            "expected text response, got: {:?}",
+            resp
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires VOIME_TEST_LLM=1 and running llama.cpp"]
+    async fn test_real_complete_with_tools_receives_tool_or_text() {
+        if skip_unless_real_llm() {
+            return;
+        }
+        let client = load_client();
+        let msgs = vec![ConversationMessage::User(
+            "What is in the file README.md?".to_string(),
+        )];
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: "Read the contents of a file by path".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path to read"}
+                },
+                "required": ["path"]
+            }),
+        }];
+        let resp = client.complete_with_tools(&msgs, &tools).await.unwrap();
+        // Model may respond with a tool call or fall back to text — both are valid
+        let valid = resp.has_tool_calls() || resp.text.is_some();
+        assert!(valid, "expected tool call or text, got: {:?}", resp);
+    }
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
 /// Convert `Vec<LlmMessage>` into the async-openai message enum.
 /// Roles other than `"system"` are treated as `"user"`.
-fn build_chat_messages(
-    messages: Vec<LlmMessage>,
-) -> Result<Vec<ChatCompletionRequestMessage>> {
+fn conv_msg_to_json(msg: &ConversationMessage) -> serde_json::Value {
+    match msg {
+        ConversationMessage::System(s) => serde_json::json!({"role":"system","content":s}),
+        ConversationMessage::User(s) => serde_json::json!({"role":"user","content":s}),
+        ConversationMessage::Assistant { text, tool_calls } => {
+            let mut message = serde_json::json!({"role":"assistant"});
+            if let Some(text) = text {
+                message["content"] = serde_json::json!(text);
+            }
+            if !tool_calls.is_empty() {
+                message["tool_calls"] = serde_json::json!(tool_calls
+                    .iter()
+                    .map(|tc| serde_json::json!({
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": tc.arguments}
+                    }))
+                    .collect::<Vec<_>>());
+            }
+            message
+        }
+        ConversationMessage::ToolResult {
+            tool_call_id,
+            content,
+        } => {
+            serde_json::json!({"role":"tool","tool_call_id":tool_call_id,"content":content})
+        }
+    }
+}
+
+fn build_chat_messages(messages: Vec<LlmMessage>) -> Result<Vec<ChatCompletionRequestMessage>> {
     messages
         .into_iter()
         .map(|m| {
@@ -222,3 +422,79 @@ fn build_chat_messages(
         .collect()
 }
 
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use crate::tool_types::{ConversationMessage, ToolSpec};
+
+    #[tokio::test]
+    async fn test_complete_with_tools_parses_tool_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"README.md\"}"}}]
+                }}]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = OpenAiCompatClient::new(ProviderConfig {
+            base_url: server.uri() + "/v1",
+            api_key: "test".into(),
+            model: "test-model".into(),
+            temperature: None,
+            timeout_secs: 10,
+            enable_thinking: None,
+            thinking_budget: None,
+        });
+
+        let msgs = vec![ConversationMessage::User("read the readme".into())];
+        let tools = vec![ToolSpec {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            parameters: serde_json::json!({
+                "type":"object",
+                "properties":{"path":{"type":"string"}}
+            }),
+        }];
+        let resp = client.complete_with_tools(&msgs, &tools).await.unwrap();
+
+        assert!(resp.has_tool_calls());
+        assert_eq!(resp.tool_calls[0].name, "read_file");
+        assert_eq!(resp.tool_calls[0].id, "call_1");
+    }
+
+    #[tokio::test]
+    async fn test_complete_with_tools_parses_text_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"role":"assistant","content":"Here is your plan","tool_calls":[]}}]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = OpenAiCompatClient::new(ProviderConfig {
+            base_url: server.uri() + "/v1",
+            api_key: "test".into(),
+            model: "test-model".into(),
+            temperature: None,
+            timeout_secs: 10,
+            enable_thinking: None,
+            thinking_budget: None,
+        });
+
+        let msgs = vec![ConversationMessage::User("make a plan".into())];
+        let resp = client.complete_with_tools(&msgs, &[]).await.unwrap();
+        assert!(!resp.has_tool_calls());
+        assert_eq!(resp.text.as_deref(), Some("Here is your plan"));
+    }
+}

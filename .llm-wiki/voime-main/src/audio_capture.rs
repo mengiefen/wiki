@@ -103,11 +103,7 @@ impl CpalAudioSource {
         let device = if let Some(ref name) = config.device_name {
             host.input_devices()?
                 .find(|d| {
-                    d.description()
-                        .ok()
-                        .as_ref()
-                        .map(|desc| desc.name())
-                        == Some(name.as_str())
+                    d.description().ok().as_ref().map(|desc| desc.name()) == Some(name.as_str())
                 })
                 .ok_or_else(|| anyhow::anyhow!("input device not found: {name}"))?
         } else {

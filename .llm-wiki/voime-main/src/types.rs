@@ -130,14 +130,14 @@ pub struct DiarizeConfig {
 impl Default for DiarizeConfig {
     fn default() -> Self {
         Self {
-            segmentation_model:   PathBuf::new(),
+            segmentation_model: PathBuf::new(),
             batch_embedding_model: PathBuf::new(),
-            num_speakers:         -1,
-            cluster_threshold:    0.5,
-            min_duration_on:      0.3,
-            min_duration_off:     0.5,
-            id_threshold:         0.72,
-            auto_enroll:          false,
+            num_speakers: -1,
+            cluster_threshold: 0.5,
+            min_duration_on: 0.3,
+            min_duration_off: 0.5,
+            id_threshold: 0.72,
+            auto_enroll: false,
         }
     }
 }
@@ -178,11 +178,11 @@ impl Language {
     /// Returns `None` for unrecognised codes.
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
-            "en"   => Some(Self::English),
-            "nl"   => Some(Self::Dutch),
-            "es"   => Some(Self::Spanish),
+            "en" => Some(Self::English),
+            "nl" => Some(Self::Dutch),
+            "es" => Some(Self::Spanish),
             "auto" => Some(Self::Auto),
-            _      => None,
+            _ => None,
         }
     }
 
@@ -191,9 +191,9 @@ impl Language {
     pub fn to_whisper_code(self) -> Option<&'static str> {
         match self {
             Self::English => Some("en"),
-            Self::Dutch   => Some("nl"),
+            Self::Dutch => Some("nl"),
             Self::Spanish => Some("es"),
-            Self::Auto    => None,
+            Self::Auto => None,
         }
     }
 
@@ -201,9 +201,9 @@ impl Language {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::English => "English",
-            Self::Dutch   => "Dutch",
+            Self::Dutch => "Dutch",
             Self::Spanish => "Spanish",
-            Self::Auto    => "Auto-detect",
+            Self::Auto => "Auto-detect",
         }
     }
 
@@ -231,48 +231,50 @@ pub enum WhisperModel {
 impl WhisperModel {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
-            "tiny.en"  => Some(Self::TinyEn),
-            "base.en"  => Some(Self::BaseEn),
+            "tiny.en" => Some(Self::TinyEn),
+            "base.en" => Some(Self::BaseEn),
             "small.en" => Some(Self::SmallEn),
-            "tiny"     => Some(Self::Tiny),
-            "base"     => Some(Self::Base),
-            "small"    => Some(Self::Small),
-            _          => None,
+            "tiny" => Some(Self::Tiny),
+            "base" => Some(Self::Base),
+            "small" => Some(Self::Small),
+            _ => None,
         }
     }
 
     pub fn file_name(&self) -> &'static str {
         match self {
-            Self::TinyEn  => "ggml-tiny.en.bin",
-            Self::BaseEn  => "ggml-base.en.bin",
+            Self::TinyEn => "ggml-tiny.en.bin",
+            Self::BaseEn => "ggml-base.en.bin",
             Self::SmallEn => "ggml-small.en.bin",
-            Self::Tiny    => "ggml-tiny.bin",
-            Self::Base    => "ggml-base.bin",
-            Self::Small   => "ggml-small.bin",
+            Self::Tiny => "ggml-tiny.bin",
+            Self::Base => "ggml-base.bin",
+            Self::Small => "ggml-small.bin",
         }
     }
 
     pub fn download_url(&self) -> &'static str {
         match self {
-            Self::TinyEn =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
-            Self::BaseEn =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
-            Self::SmallEn =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
-            Self::Tiny =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
-            Self::Base =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-            Self::Small =>
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+            Self::TinyEn => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+            }
+            Self::BaseEn => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
+            }
+            Self::SmallEn => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+            }
+            Self::Tiny => "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+            Self::Base => "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+            Self::Small => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
+            }
         }
     }
 
     pub fn expected_min_bytes(&self) -> u64 {
         match self {
-            Self::TinyEn  | Self::Tiny  => 70_000_000,
-            Self::BaseEn  | Self::Base  => 140_000_000,
+            Self::TinyEn | Self::Tiny => 70_000_000,
+            Self::BaseEn | Self::Base => 140_000_000,
             Self::SmallEn | Self::Small => 460_000_000,
         }
     }
@@ -286,10 +288,10 @@ impl WhisperModel {
     /// Multilingual variants return themselves unchanged.
     pub fn as_multilingual(self) -> Self {
         match self {
-            Self::TinyEn  => Self::Tiny,
-            Self::BaseEn  => Self::Base,
+            Self::TinyEn => Self::Tiny,
+            Self::BaseEn => Self::Base,
             Self::SmallEn => Self::Small,
-            other         => other,
+            other => other,
         }
     }
 }
@@ -299,8 +301,9 @@ impl VoiceConfig {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let models_dir = home.join(".local/share/cdd-desk/voice-models");
         let diarize = DiarizeConfig {
-            segmentation_model:    models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
-            batch_embedding_model: models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+            segmentation_model: models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
+            batch_embedding_model: models_dir
+                .join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
             ..Default::default()
         };
         Self {
@@ -315,7 +318,10 @@ impl VoiceConfig {
         }
     }
 
-    pub fn default_with_model_and_language(whisper_model: WhisperModel, language: Language) -> Self {
+    pub fn default_with_model_and_language(
+        whisper_model: WhisperModel,
+        language: Language,
+    ) -> Self {
         Self {
             language,
             ..Self::default_with_model(whisper_model)

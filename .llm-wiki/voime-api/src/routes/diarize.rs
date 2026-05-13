@@ -38,7 +38,7 @@ pub async fn diarize(
 ) -> Result<impl IntoResponse, AppError> {
     let mut wav_bytes: Option<Vec<u8>> = None;
     let mut num_speakers: i32 = -1;
-    let mut threshold:   f32  = state.voice_config.diarize.cluster_threshold;
+    let mut threshold: f32 = state.voice_config.diarize.cluster_threshold;
 
     while let Some(field) = multipart
         .next_field()

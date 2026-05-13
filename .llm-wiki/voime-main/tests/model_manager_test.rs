@@ -5,10 +5,10 @@
 /// (actual_download) are marked #[ignore] so they only run manually.
 #[cfg(test)]
 mod model_manager_tests {
-    use voime::model_manager::{ModelManager, ModelStatus};
-    use voime::types::{VoiceConfig, WhisperModel};
     use std::fs;
     use tempfile::TempDir;
+    use voime::model_manager::{ModelManager, ModelStatus};
+    use voime::types::{VoiceConfig, WhisperModel};
 
     fn tmp_config(dir: &TempDir) -> VoiceConfig {
         let mut cfg = VoiceConfig::default_with_model(WhisperModel::TinyEn);

@@ -15,9 +15,7 @@ use crate::{error::AppError, state::AppState};
 
 // ── GET /llm/config ───────────────────────────────────────────────────────────
 
-pub async fn get_config(
-    State(state): State<Arc<AppState>>,
-) -> Result<impl IntoResponse, AppError> {
+pub async fn get_config(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, AppError> {
     let cfg = state.llm_config.read().await;
     match &*cfg {
         None => Ok(Json(json!({ "llm": null }))),
@@ -45,11 +43,11 @@ pub struct PutLlmConfig {
 
 #[derive(Deserialize)]
 pub struct LlmConfigBody {
-    pub base_url:        String,
-    pub model:           String,
-    pub api_key:         Option<String>,
-    pub timeout_secs:    Option<u64>,
-    pub temperature:     Option<f32>,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub timeout_secs: Option<u64>,
+    pub temperature: Option<f32>,
     pub enable_thinking: Option<bool>,
 }
 
@@ -58,12 +56,13 @@ pub async fn put_config(
     Json(body): Json<PutLlmConfig>,
 ) -> Result<impl IntoResponse, AppError> {
     let new_cfg = body.llm.map(|b| ProviderConfig {
-        base_url:        b.base_url,
-        model:           b.model,
-        api_key:         b.api_key.unwrap_or_else(|| "no-key".into()),
-        timeout_secs:    b.timeout_secs.unwrap_or(30),
-        temperature:     b.temperature,
+        base_url: b.base_url,
+        model: b.model,
+        api_key: b.api_key.unwrap_or_else(|| "no-key".into()),
+        timeout_secs: b.timeout_secs.unwrap_or(30),
+        temperature: b.temperature,
         enable_thinking: b.enable_thinking,
+        thinking_budget: None,
     });
 
     *state.llm_config.write().await = new_cfg;

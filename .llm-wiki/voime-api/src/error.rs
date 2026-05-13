@@ -57,11 +57,11 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
-            Self::BadRequest(_)    => (StatusCode::BAD_REQUEST,            "BAD_REQUEST"),
-            Self::NotFound(_)      => (StatusCode::NOT_FOUND,              "NOT_FOUND"),
-            Self::Conflict(_)      => (StatusCode::CONFLICT,               "CONFLICT"),
-            Self::Unprocessable(_) => (StatusCode::UNPROCESSABLE_ENTITY,   "UNPROCESSABLE_ENTITY"),
-            Self::Internal(_)      => (StatusCode::INTERNAL_SERVER_ERROR,  "INTERNAL_SERVER_ERROR"),
+            Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
+            Self::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+            Self::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
+            Self::Unprocessable(_) => (StatusCode::UNPROCESSABLE_ENTITY, "UNPROCESSABLE_ENTITY"),
+            Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR"),
             Self::ServiceUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE"),
         };
         let body = Json(json!({
@@ -84,7 +84,10 @@ mod tests {
 
     #[test]
     fn bad_request_is_400() {
-        assert_eq!(status(AppError::bad_request("oops")), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status(AppError::bad_request("oops")),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[test]
@@ -94,7 +97,10 @@ mod tests {
 
     #[test]
     fn conflict_is_409() {
-        assert_eq!(status(AppError::Conflict("clash".into())), StatusCode::CONFLICT);
+        assert_eq!(
+            status(AppError::Conflict("clash".into())),
+            StatusCode::CONFLICT
+        );
     }
 
     #[test]
@@ -107,6 +113,9 @@ mod tests {
 
     #[test]
     fn internal_is_500() {
-        assert_eq!(status(AppError::internal("boom")), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            status(AppError::internal("boom")),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

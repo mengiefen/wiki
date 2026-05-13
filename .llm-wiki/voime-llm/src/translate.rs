@@ -19,9 +19,7 @@ pub fn build_translate_messages(text: &str, from: PolishLanguage) -> Vec<LlmMess
          Do not add or remove any content."
     );
 
-    let user = format!(
-        "Translate the following {lang} text to English:\n\n{text}"
-    );
+    let user = format!("Translate the following {lang} text to English:\n\n{text}");
 
     vec![LlmMessage::system(sys), LlmMessage::user(user)]
 }
