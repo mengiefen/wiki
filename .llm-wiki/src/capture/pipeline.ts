@@ -57,9 +57,8 @@ export async function runAhaPipeline(
   }
 
   const mode = classify(buffer);
-  const candidates = detect(buffer, mode);
-
   const index = await buildKnowledgeIndex(wikiRoot);
+  const candidates = detect(buffer, mode, index);
   const links: Record<string, LinkCandidate[]> = {};
   const dryRunInput: DryRunCandidate[] = candidates.map((cand) => {
     const ranked = scoreCandidates(cand.evidence, index, {
