@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,10 +16,11 @@ use voime::{
     embedding::{EmbeddingExtractor, SherpaEmbeddingExtractor},
     model_manager::ModelManager,
     pipeline::PipelineOutput,
+    offline_diarize::{merge_with_transcript, OfflineDiarizer},
     session_store::SessionStore,
     speaker_store::SpeakerStore,
     transcribe::{TranscribeRequest, TranscribeResponse, Transcriber, WhisperTranscriber},
-    types::{Language, VoiceConfig, VoiceSegment, WhisperModel},
+    types::{DiarizeConfig, Language, VoiceConfig, VoiceSegment, WhisperModel},
     vad::{SherpaVad, VadEvent, VadProcessor},
 };
 
@@ -162,13 +163,32 @@ enum ModeArg {
     Meeting,
 }
 
+/// Top-level subcommands (recording mode is the default when no subcommand given).
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Download all required models (Whisper, VAD, SpeakerNet, Pyannote, Eres2Net).
+    ///
+    /// Models are saved to DIR (default: ~/.local/share/voime/models).
+    /// Already-present models are skipped.
+    DownloadModels {
+        /// Directory to save models into.
+        /// Defaults to the same directory voime uses at runtime
+        /// (~/.local/share/voime/models).
+        #[arg(long, value_name = "PATH")]
+        dir: Option<std::path::PathBuf>,
+    },
+}
+
 #[derive(Parser, Debug)]
 #[command(
-    name = "cdd-voice",
+    name = "voime",
     about = "Offline speech recognition — Metal GPU",
     version
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     #[arg(long, default_value = "stream")]
     mode: ModeArg,
     #[arg(long, default_value = "tiny.en")]
@@ -244,11 +264,56 @@ struct Cli {
     /// String appended after each injected transcript (default: single space).
     #[arg(long, default_value = " ", value_name = "STR")]
     inject_suffix: String,
+
+    // ── Diarization model paths (optional overrides) ───────────────────────
+    /// Base directory for all models.
+    /// Defaults to ~/.local/share/cdd-desk/voice-models.
+    /// Individual --embedding-model / --segmentation-model / --batch-embedding-model
+    /// flags override specific paths within this directory.
+    #[arg(long, value_name = "PATH")]
+    models_dir: Option<std::path::PathBuf>,
+
+    /// Path to the speakernet ONNX model for real-time speaker ID.
+    /// Defaults to `<models-dir>/nemo_en_speakerverification_speakernet.onnx`.
+    #[arg(long, value_name = "PATH")]
+    embedding_model: Option<std::path::PathBuf>,
+
+    /// Path to the pyannote segmentation ONNX model for batch diarization.
+    /// Defaults to `<models-dir>/sherpa-onnx-pyannote-segmentation-3-0/model.onnx`.
+    #[arg(long, value_name = "PATH")]
+    segmentation_model: Option<std::path::PathBuf>,
+
+    /// Path to the eres2net batch speaker embedding ONNX model.
+    /// Defaults to `<models-dir>/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx`.
+    #[arg(long, value_name = "PATH")]
+    batch_embedding_model: Option<std::path::PathBuf>,
+
+    /// Automatically enroll unknown voices as anonymous speakers during real-time
+    /// streaming.  Each distinct voice gets a generated name (e.g. `auto_001`).
+    /// Has no effect when no embedding model is loaded.
+    #[arg(long)]
+    auto_enroll: bool,
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
+    #[allow(unused_mut)] // mutated conditionally in single-arg wizard path
+    let mut cli = Cli::parse();
+
+    // ── download-models subcommand ─────────────────────────────────────────
+    if let Some(Command::DownloadModels { dir }) = cli.command {
+        let config = match dir {
+            Some(d) => voime::types::VoiceConfig::default_with_models_dir(d),
+            None => voime::types::VoiceConfig::default(),
+        };
+        let mgr = ModelManager::new(config)?;
+        tokio::runtime::Runtime::new()?.block_on(mgr.ensure_models())?;
+        println!();
+        println!("  {} All models ready.", "✓".green().bold());
+        return Ok(());
+    }
+
     // ── Interactive wizard when launched with no flags ─────────────────────
     // Matches the Vite/create-next-app experience: arrow-key prompts guide the
     // user through model, LLM polish, and inject settings.
@@ -295,7 +360,47 @@ fn main() -> Result<()> {
     }
 
     let model = WhisperModel::from(cli.model.clone());
-    let config = VoiceConfig::default_with_model_and_language(model, language);
+    let mut config = match cli.models_dir {
+        Some(ref d) => {
+            let mut c = VoiceConfig::default_with_models_dir_and_model(d.clone(), model);
+            c.language = language;
+            c
+        }
+        None => VoiceConfig::default_with_model_and_language(model, language),
+    };
+
+    // Apply CLI overrides for individual model paths (take precedence over --models-dir).
+    if let Some(p) = cli.embedding_model {
+        config.embedding_model = p;
+    }
+    if let Some(p) = cli.segmentation_model {
+        config.diarize.segmentation_model = p;
+    }
+    if let Some(p) = cli.batch_embedding_model {
+        config.diarize.batch_embedding_model = p;
+    }
+    config.diarize.auto_enroll = cli.auto_enroll;
+
+    // ── Diarization model startup check ───────────────────────────────────
+    {
+        let warn = |label: &str, path: &std::path::Path| {
+            if !path.exists() {
+                eprintln!(
+                    "  \x1b[33mwarn\x1b[0m  {label} not found at {}\n        Speaker diarization will be skipped. Run `voime download-models` to fetch it.",
+                    path.display()
+                );
+            }
+        };
+        warn("Speakernet embedding model", &config.embedding_model);
+        warn(
+            "Pyannote segmentation model",
+            &config.diarize.segmentation_model,
+        );
+        warn(
+            "Eres2net batch embedding model",
+            &config.diarize.batch_embedding_model,
+        );
+    }
 
     // ── LLM config resolution ──────────────────────────────────────────────
     // Priority: --llm-config path > ./llm.json > ~/.config/voime/llm.json
@@ -443,23 +548,28 @@ fn main() -> Result<()> {
         device_name: mic_device.clone(),
         ..CaptureConfig::default()
     })?;
-    let vad = SherpaVad::new(&config.silero_vad_path(), 16_000)?;
+    let vad = suppress_stderr(|| SherpaVad::new(&config.silero_vad_path(), 16_000))?;
     sp.finish_and_clear();
     pi_ok(&format!(
         "Microphone  {}  ·  16 kHz mono",
         "open".pi_green().bold()
     ));
 
-    // Load speaker store (used for diarization if any speakers are enrolled).
+    // Load speaker store (used for diarization if any speakers are enrolled,
+    // or when --auto-enroll is active so unknown voices can be registered).
     let speaker_store = SpeakerStore::new(config.speakers_dir.clone());
     let has_speakers = speaker_store.list().map(|v| !v.is_empty()).unwrap_or(false);
-    let speaker_store = if has_speakers {
+    let mut speaker_store = if has_speakers || config.diarize.auto_enroll {
         Some(speaker_store)
     } else {
         None
     };
     if let Some(_) = &speaker_store {
-        pi_ok("Speaker diarization  active");
+        if has_speakers {
+            pi_ok("Speaker diarization  active");
+        } else {
+            pi_ok("Speaker diarization  auto-enroll mode (no speakers enrolled yet)");
+        }
     }
     println!();
 
@@ -487,9 +597,11 @@ fn main() -> Result<()> {
                     &mut source,
                     &vad,
                     &txr,
-                    speaker_store.as_ref(),
+                    speaker_store.as_mut(),
                     config.diarize.id_threshold,
                     &config.embedding_model,
+                    config.diarize.auto_enroll,
+                    &config.diarize,
                     running,
                     cli.silence_ms,
                     cli.max_secs,
@@ -525,9 +637,11 @@ fn main() -> Result<()> {
                             &mut source,
                             &vad,
                             &txr,
-                            speaker_store.as_ref(),
+                            speaker_store.as_mut(),
                             config.diarize.id_threshold,
                             &config.embedding_model,
+                            config.diarize.auto_enroll,
+                            &config.diarize,
                             running2,
                             paused2,
                             llm_on2,
@@ -564,12 +678,14 @@ fn main() -> Result<()> {
             meeting_loop(
                 &mut source,
                 &txr,
-                speaker_store.as_ref(),
+                speaker_store.as_mut(),
                 config.diarize.id_threshold,
                 &config.embedding_model,
+                config.diarize.auto_enroll,
                 running,
                 cli.json,
                 w,
+                &config.diarize,
             )?;
             println!();
             pi_rule(w);
@@ -676,9 +792,11 @@ fn stream_loop_json(
     source: &mut CpalAudioSource,
     vad: &SherpaVad,
     transcriber: &WhisperTranscriber,
-    speakers: Option<&SpeakerStore>,
+    mut speakers: Option<&mut SpeakerStore>,
     spk_thresh: f32,
     embedding_model: &std::path::Path,
+    auto_enroll: bool,
+    diarize_config: &DiarizeConfig,
     running: Arc<AtomicBool>,
     silence_ms: u64,
     max_secs: u64,
@@ -699,8 +817,8 @@ fn stream_loop_json(
         .enable_all()
         .build()?;
 
-    // Load the embedding extractor once (only if we have enrolled speakers).
-    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+    // Load the embedding extractor when speakers are enrolled or auto-enroll is on.
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() || auto_enroll {
         Some(
             SherpaEmbeddingExtractor::new(embedding_model)
                 .context("failed to load speaker embedding model")?,
@@ -709,10 +827,39 @@ fn stream_loop_json(
         None
     };
 
+    // Create offline diarizer once at stream start.
+    let mut offline_diarizer: Option<OfflineDiarizer> =
+        if diarize_config.segmentation_model.exists()
+            && diarize_config.batch_embedding_model.exists()
+        {
+            match OfflineDiarizer::new(
+                &diarize_config.segmentation_model,
+                &diarize_config.batch_embedding_model,
+                diarize_config.num_speakers,
+                diarize_config.cluster_threshold,
+            ) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/voime-diarize.log")
+                        .and_then(|mut f| {
+                            use std::io::Write;
+                            writeln!(f, "[offline diarizer init failed] {e}")
+                        });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
     const VAD_END_SECS: f64 = 2.5;
-    const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
+    const MAX_SPEECH_SAMPLES: usize = 16_000 * 30;
 
     let mut utt_idx: u32 = 0;
+    let mut session_elapsed_ms: u64 = 0;
 
     while running.load(Ordering::SeqCst) {
         let mut buf = Vec::<f32>::new();
@@ -755,15 +902,12 @@ fn stream_loop_json(
             continue;
         }
 
-        let speaker: Option<String> = match (speakers, extractor.as_mut()) {
-            (Some(store), Some(ext)) => ext
-                .extract(&buf, 16_000)
-                .ok()
-                .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
-            _ => None,
-        };
+        let buf_duration_ms = (buf.len() as u64 * 1000) / 16_000;
+        let utt_offset_ms = session_elapsed_ms;
+        session_elapsed_ms += buf_duration_ms;
+
         let req = TranscribeRequest {
-            samples: buf,
+            samples: buf.clone(),
             sample_rate: 16_000,
         };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
@@ -795,19 +939,69 @@ fn stream_loop_json(
                     inject_transcript(text, inject_suffix, inject_delay);
                 }
 
-                let mut out = to_pipeline_output(r);
-                out.speaker = speaker.clone();
-                for seg in &mut out.segments {
-                    seg.speaker = speaker.clone();
+                let raw_segs: Vec<VoiceSegment> = r
+                    .segments
+                    .iter()
+                    .map(|s| VoiceSegment {
+                        text: s.text.clone(),
+                        start_ms: s.start_ms,
+                        end_ms: s.end_ms,
+                        speaker: None,
+                        confidence: s.confidence,
+                    })
+                    .collect();
+
+                let relative_segs = label_utterance_segments(
+                    &buf,
+                    raw_segs,
+                    offline_diarizer.as_mut(),
+                    speakers.as_deref_mut(),
+                    extractor.as_mut(),
+                    spk_thresh,
+                    auto_enroll,
+                );
+
+                // Apply session-absolute offset after diarization (helpers
+                // work on utterance-relative timestamps).
+                let labeled_segs: Vec<VoiceSegment> = relative_segs
+                    .into_iter()
+                    .map(|s| VoiceSegment {
+                        start_ms: utt_offset_ms + s.start_ms,
+                        end_ms: utt_offset_ms + s.end_ms,
+                        ..s
+                    })
+                    .collect();
+
+                let utt_speaker: Option<String> = {
+                    let mut counts: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
+                    for seg in &labeled_segs {
+                        if let Some(ref sp) = seg.speaker {
+                            *counts.entry(sp.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    counts.into_iter().max_by_key(|(_, c)| *c).map(|(n, _)| n)
+                };
+
+                let avg_conf: f32 = if labeled_segs.is_empty() {
+                    0.0
+                } else {
+                    labeled_segs.iter().map(|s| s.confidence).sum::<f32>()
+                        / labeled_segs.len() as f32
+                };
+
+                let mut out = PipelineOutput {
+                    transcript: r.full_text(),
+                    speaker: utt_speaker.clone(),
+                    segments: labeled_segs,
+                    duration_ms: buf_duration_ms,
+                };
+                // Apply polished text if available.
+                if text != raw_text {
+                    out.transcript = text.to_string();
                 }
 
                 // ── persist utterance ─────────────────────────────────────
-                let avg_conf: f32 = if out.segments.is_empty() {
-                    0.0
-                } else {
-                    out.segments.iter().map(|s| s.confidence).sum::<f32>()
-                        / out.segments.len() as f32
-                };
                 let polished_to_store: Option<&str> = if llm.is_some() && text != raw_text {
                     Some(text)
                 } else {
@@ -816,10 +1010,10 @@ fn stream_loop_json(
                 let _ = store.insert_utterance(
                     raw_text,
                     polished_to_store,
-                    speaker.as_deref(),
+                    utt_speaker.as_deref(),
                     translation,
-                    0,
-                    0,
+                    utt_offset_ms,
+                    utt_offset_ms + buf_duration_ms,
                     avg_conf,
                 );
 
@@ -837,15 +1031,182 @@ fn stream_loop_json(
     Ok(())
 }
 
+// ── Speaker labelling helpers ─────────────────────────────────────────────────
+
+/// Assign speaker labels to the whisper segments of one utterance.
+///
+/// Strategy (priority order):
+/// 1. **Offline diarization** (pyannote + eres2net) when `offline_diarizer` is
+///    `Some` *and* the buffer is ≥3 s — produces per-segment labels via clustering.
+/// 2. **Per-segment speakernet identification** — one embedding per whisper segment
+///    so adjacent segments with different speakers get distinct labels.
+/// 3. No speaker — segments are returned unchanged.
+///
+/// Auto-enroll: voices not matching any enrolled speaker are registered as
+/// `auto_NNN` when `auto_enroll` is `true`.
+fn label_utterance_segments(
+    samples: &[f32],
+    raw_segs: Vec<VoiceSegment>,
+    offline_diarizer: Option<&mut OfflineDiarizer>,
+    speakers: Option<&mut SpeakerStore>,
+    extractor: Option<&mut SherpaEmbeddingExtractor>,
+    spk_thresh: f32,
+    auto_enroll: bool,
+) -> Vec<VoiceSegment> {
+    // pyannote needs at least ~3 s of audio to produce meaningful segmentation.
+    const MIN_OFFLINE_SAMPLES: usize = 16_000 * 3;
+
+    if let Some(diarizer) = offline_diarizer {
+        if samples.len() >= MIN_OFFLINE_SAMPLES {
+            match diarizer.process(samples.to_vec()) {
+                Ok(diarize_segs) => {
+                    let mut segs = merge_with_transcript(&raw_segs, &diarize_segs);
+                    if let (Some(ext), Some(store)) = (extractor, speakers) {
+                        resolve_speaker_clusters(
+                            &mut segs, samples, ext, store, spk_thresh, auto_enroll,
+                        );
+                    }
+                    return segs;
+                }
+                Err(e) => {
+                    // TUI hides stderr; write to a log file so failures are visible.
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/voime-diarize.log")
+                        .and_then(|mut f| {
+                            use std::io::Write;
+                            writeln!(f, "[offline diarize failed] {e}")
+                        });
+                }
+            }
+        }
+    }
+
+    // Fallback: assign speaker per whisper segment by extracting an embedding
+    // from the audio window that corresponds to each segment.  This gives
+    // per-segment speaker resolution even without offline diarization models.
+    let (store, ext) = match (speakers, extractor) {
+        (Some(s), Some(e)) => (s, e),
+        _ => return raw_segs, // no speaker identification at all
+    };
+
+    raw_segs
+        .into_iter()
+        .map(|seg| {
+            // Convert segment timestamps (ms, relative to utterance) to sample indices.
+            let start = (seg.start_ms as usize * 16_000) / 1000;
+            let end = ((seg.end_ms as usize * 16_000) / 1000).min(samples.len());
+
+            let speaker = if end > start + 3_200 {
+                // ≥200 ms — enough for a meaningful embedding.
+                let window = &samples[start..end];
+                match ext.extract(window, 16_000) {
+                    Ok(emb) => {
+                        let matched = assign_speaker(&emb, store, spk_thresh).unwrap_or(None);
+                        if matched.is_none() && auto_enroll {
+                            let idx = store.list().map(|v| v.len()).unwrap_or(0);
+                            let name = format!("auto_{:03}", idx);
+                            let _ = store.enroll(&name, vec![emb]);
+                            Some(name)
+                        } else {
+                            matched
+                        }
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+
+            VoiceSegment { speaker, ..seg }
+        })
+        .collect()
+}
+
+/// Map ephemeral pyannote cluster labels (`"speaker_0"`, `"speaker_1"`, …) to
+/// persistent enrolled-speaker names.
+///
+/// For each unique cluster label the function collects the audio that belongs to
+/// that cluster, extracts a speaker embedding, and looks it up in the speaker
+/// store.  Unknown voices are auto-enrolled as `auto_NNN` when `auto_enroll`
+/// is `true`; otherwise the raw cluster label is kept as-is.
+fn resolve_speaker_clusters(
+    segs: &mut Vec<VoiceSegment>,
+    samples: &[f32],
+    extractor: &mut SherpaEmbeddingExtractor,
+    store: &mut SpeakerStore,
+    threshold: f32,
+    auto_enroll: bool,
+) {
+    use std::collections::{HashMap, HashSet};
+
+    let cluster_labels: Vec<String> = {
+        let mut seen = HashSet::new();
+        segs.iter()
+            .filter_map(|s| s.speaker.clone())
+            .filter(|l| seen.insert(l.clone()))
+            .collect()
+    };
+
+    let mut label_map: HashMap<String, Option<String>> = HashMap::new();
+
+    for label in &cluster_labels {
+        // Gather all audio that pyannote attributed to this speaker cluster.
+        let cluster_samples: Vec<f32> = segs
+            .iter()
+            .filter(|s| s.speaker.as_deref() == Some(label.as_str()))
+            .flat_map(|s| {
+                let start = (s.start_ms as usize * 16_000) / 1000;
+                let end = ((s.end_ms as usize * 16_000) / 1000).min(samples.len());
+                samples.get(start..end).unwrap_or(&[]).to_vec()
+            })
+            .collect();
+
+        // Need at least 200 ms (3 200 samples) for a meaningful embedding.
+        if cluster_samples.len() < 3_200 {
+            label_map.insert(label.clone(), Some(label.clone()));
+            continue;
+        }
+
+        let resolved = match extractor.extract(&cluster_samples, 16_000) {
+            Err(_) => Some(label.clone()),
+            Ok(emb) => {
+                let matched = assign_speaker(&emb, store, threshold).unwrap_or(None);
+                if let Some(name) = matched {
+                    Some(name)
+                } else if auto_enroll {
+                    let idx = store.list().map(|v| v.len()).unwrap_or(0);
+                    let name = format!("auto_{:03}", idx);
+                    let _ = store.enroll(&name, vec![emb]);
+                    Some(name)
+                } else {
+                    Some(label.clone()) // keep raw cluster label
+                }
+            }
+        };
+
+        label_map.insert(label.clone(), resolved);
+    }
+
+    for seg in segs.iter_mut() {
+        if let Some(ref lbl) = seg.speaker.clone() {
+            seg.speaker = label_map.get(lbl).and_then(|v| v.clone());
+        }
+    }
+}
+
 // ── Ratatui audio thread (sends TuiEvent to the live TUI) ─────────────────────
 
 fn stream_audio(
     source: &mut CpalAudioSource,
     vad: &SherpaVad,
     transcriber: &WhisperTranscriber,
-    speakers: Option<&SpeakerStore>,
+    mut speakers: Option<&mut SpeakerStore>,
     spk_thresh: f32,
     embedding_model: &std::path::Path,
+    auto_enroll: bool,
+    diarize_config: &DiarizeConfig,
     running: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     llm_on: Arc<AtomicBool>,
@@ -869,8 +1230,8 @@ fn stream_audio(
         .enable_all()
         .build()?;
 
-    // Load the embedding extractor once (only if we have enrolled speakers).
-    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+    // Load the embedding extractor when speakers are enrolled or auto-enroll is on.
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() || auto_enroll {
         Some(
             SherpaEmbeddingExtractor::new(embedding_model)
                 .context("failed to load speaker embedding model")?,
@@ -879,13 +1240,59 @@ fn stream_audio(
         None
     };
 
+    // Create offline diarizer once — loading pyannote + eres2net models on every
+    // utterance would be prohibitively slow and risks C++ exception aborts.
+    let mut offline_diarizer: Option<OfflineDiarizer> =
+        if diarize_config.segmentation_model.exists()
+            && diarize_config.batch_embedding_model.exists()
+        {
+            match OfflineDiarizer::new(
+                &diarize_config.segmentation_model,
+                &diarize_config.batch_embedding_model,
+                diarize_config.num_speakers,
+                diarize_config.cluster_threshold,
+            ) {
+                Ok(d) => {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/voime-diarize.log")
+                        .and_then(|mut f| {
+                            use std::io::Write;
+                            writeln!(f, "[offline diarizer] ready")
+                        });
+                    Some(d)
+                }
+                Err(e) => {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/voime-diarize.log")
+                        .and_then(|mut f| {
+                            use std::io::Write;
+                            writeln!(f, "[offline diarizer init failed] {e}")
+                        });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+    // 30 s per utterance: long enough for a natural sentence/turn but short
+    // enough that pyannote diarization stays responsive and single-speaker
+    // embeddings remain coherent.  Continuous speech (podcast/interview) is
+    // sliced at this boundary rather than accumulating a 5-minute monolith.
     const VAD_END_SECS: f64 = 2.5;
-    const MAX_SPEECH_SAMPLES: usize = 16_000 * 300;
+    const MAX_SPEECH_SAMPLES: usize = 16_000 * 30;
     // Pre-roll: keep ~500 ms of audio before VAD fires so the onset of the
     // first word is never clipped.  At 16 kHz a typical window is 512 samples
     // (~32 ms), so 16 windows ≈ 512 ms.
     const PREROLL_WINDOWS: usize = 16;
     let mut utt_idx: u32 = 0;
+    // Cumulative time across utterances so the TUI shows absolute wall-clock
+    // positions rather than per-utterance relative offsets.
+    let mut session_elapsed_ms: u64 = 0;
     let mut preroll: std::collections::VecDeque<Vec<f32>> =
         std::collections::VecDeque::with_capacity(PREROLL_WINDOWS + 1);
 
@@ -957,15 +1364,12 @@ fn stream_audio(
 
         let _ = tx.send(tui::TuiEvent::Transcribing);
 
-        let speaker: Option<String> = match (speakers, extractor.as_mut()) {
-            (Some(store), Some(ext)) => ext
-                .extract(&buf, 16_000)
-                .ok()
-                .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
-            _ => None,
-        };
+        let buf_duration_ms = (buf.len() as u64 * 1000) / 16_000;
+        let utt_offset_ms = session_elapsed_ms;
+        session_elapsed_ms += buf_duration_ms;
+
         let req = TranscribeRequest {
-            samples: buf,
+            samples: buf.clone(),
             sample_rate: 16_000,
         };
         let res = suppress_stderr(|| transcriber.transcribe(&req));
@@ -1000,17 +1404,73 @@ fn stream_audio(
 
                 if !new_text.is_empty() && !is_whisper_noise(new_text) {
                     utt_idx += 1;
-                    let avg_conf: f32 = if r.segments.is_empty() {
+
+                    // Build utterance-relative VoiceSegments (0-based within this
+                    // buffer). label_utterance_segments and its helpers — pyannote
+                    // overlap matching and sample-index extraction — all expect
+                    // timestamps relative to the utterance buffer start.
+                    let raw_segs: Vec<VoiceSegment> = r
+                        .segments
+                        .iter()
+                        .map(|s| VoiceSegment {
+                            text: s.text.clone(),
+                            start_ms: s.start_ms,
+                            end_ms: s.end_ms,
+                            speaker: None,
+                            confidence: s.confidence,
+                        })
+                        .collect();
+
+                    // Run offline diarization (pyannote + eres2net) when models
+                    // are available, falling back to per-segment speakernet identification.
+                    // Result timestamps are still utterance-relative.
+                    let relative_segs = label_utterance_segments(
+                        &buf,
+                        raw_segs,
+                        offline_diarizer.as_mut(),
+                        speakers.as_deref_mut(),
+                        extractor.as_mut(),
+                        spk_thresh,
+                        auto_enroll,
+                    );
+
+                    // Convert to session-absolute timestamps.
+                    let labeled_segs: Vec<VoiceSegment> = relative_segs
+                        .into_iter()
+                        .map(|s| VoiceSegment {
+                            start_ms: utt_offset_ms + s.start_ms,
+                            end_ms: utt_offset_ms + s.end_ms,
+                            ..s
+                        })
+                        .collect();
+
+                    // Utterance-level speaker: the most common label across
+                    // segments, used for the TUI card header and session store.
+                    let utt_speaker: Option<String> = {
+                        let mut counts: std::collections::HashMap<String, usize> =
+                            std::collections::HashMap::new();
+                        for seg in &labeled_segs {
+                            if let Some(ref sp) = seg.speaker {
+                                *counts.entry(sp.clone()).or_insert(0) += 1;
+                            }
+                        }
+                        counts.into_iter().max_by_key(|(_, c)| *c).map(|(n, _)| n)
+                    };
+
+                    let avg_conf: f32 = if labeled_segs.is_empty() {
                         0.0
                     } else {
-                        r.segments.iter().map(|s| s.confidence).sum::<f32>()
-                            / r.segments.len() as f32
+                        labeled_segs.iter().map(|s| s.confidence).sum::<f32>()
+                            / labeled_segs.len() as f32
                     };
-                    let start_ms = r.segments.first().map_or(0, |s| s.start_ms);
-                    let end_ms = r.segments.last().map_or(r.duration_ms, |s| s.end_ms);
+                    let start_ms = labeled_segs.first().map_or(utt_offset_ms, |s| s.start_ms);
+                    let end_ms = labeled_segs
+                        .last()
+                        .map_or(utt_offset_ms + buf_duration_ms, |s| s.end_ms);
 
                     // ── persist utterance ─────────────────────────────────
-                    let polished_to_store: Option<&str> = if llm.is_some() && new_text != raw_text {
+                    let polished_to_store: Option<&str> = if llm.is_some() && new_text != raw_text
+                    {
                         Some(new_text)
                     } else {
                         None
@@ -1018,7 +1478,7 @@ fn stream_audio(
                     let _ = store.insert_utterance(
                         raw_text,
                         polished_to_store,
-                        speaker.as_deref(),
+                        utt_speaker.as_deref(),
                         translation,
                         start_ms,
                         end_ms,
@@ -1028,7 +1488,7 @@ fn stream_audio(
                     let utt = tui::Utterance {
                         idx: utt_idx,
                         text: new_text.to_string(),
-                        speaker: speaker.clone(),
+                        speaker: utt_speaker,
                         start_ms,
                         end_ms,
                         conf: avg_conf,
@@ -1194,15 +1654,17 @@ const OVERLAP_SAMPLES: usize = OVERLAP_SECS * 16_000;
 fn meeting_loop(
     source: &mut CpalAudioSource,
     transcriber: &WhisperTranscriber,
-    speakers: Option<&SpeakerStore>,
+    mut speakers: Option<&mut SpeakerStore>,
     spk_thresh: f32,
     embedding_model: &std::path::Path,
+    auto_enroll: bool,
     running: Arc<AtomicBool>,
     is_json: bool,
     w: usize,
+    diarize_config: &voime::types::DiarizeConfig,
 ) -> Result<()> {
-    // Load the embedding extractor once (only if we have enrolled speakers).
-    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() {
+    // Load the embedding extractor when speakers are enrolled or auto-enroll is on.
+    let mut extractor: Option<SherpaEmbeddingExtractor> = if speakers.is_some() || auto_enroll {
         Some(
             SherpaEmbeddingExtractor::new(embedding_model)
                 .context("failed to load speaker embedding model")?,
@@ -1295,11 +1757,23 @@ fn meeting_loop(
                 ((CHUNK_SECS - OVERLAP_SECS) as u64) * 1000
             };
             // Identify speaker for this chunk.
-            let chunk_speaker: Option<String> = match (speakers, extractor.as_mut()) {
-                (Some(store), Some(ext)) => ext
-                    .extract(&buf[chunk_start..chunk_end], 16_000)
-                    .ok()
-                    .and_then(|emb| assign_speaker(&emb, store, spk_thresh).unwrap_or(None)),
+            let chunk_speaker: Option<String> = match (speakers.as_deref_mut(), extractor.as_mut())
+            {
+                (Some(spk_store), Some(ext)) => {
+                    if let Ok(emb) = ext.extract(&buf[chunk_start..chunk_end], 16_000) {
+                        let matched = assign_speaker(&emb, spk_store, spk_thresh).unwrap_or(None);
+                        if matched.is_none() && auto_enroll {
+                            let idx = spk_store.list().map(|v| v.len()).unwrap_or(0);
+                            let name = format!("auto_{:03}", idx);
+                            let _ = spk_store.enroll(&name, vec![emb]);
+                            Some(name)
+                        } else {
+                            matched
+                        }
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             };
             for seg in &r.segments {
@@ -1318,6 +1792,28 @@ fn meeting_loop(
             break;
         }
         chunk_start += CHUNK_SAMPLES - OVERLAP_SAMPLES;
+    }
+
+    // Post-hoc offline diarization — replace chunk-level enrolled-speaker labels
+    // with per-segment cluster labels when both models are present.
+    if !segments.is_empty()
+        && diarize_config.segmentation_model.exists()
+        && diarize_config.batch_embedding_model.exists()
+    {
+        let diarize_buf = buf.clone();
+        match voime::offline_diarize::OfflineDiarizer::new(
+            &diarize_config.segmentation_model,
+            &diarize_config.batch_embedding_model,
+            diarize_config.num_speakers,
+            diarize_config.cluster_threshold,
+        )
+        .and_then(|mut d| d.process(diarize_buf))
+        {
+            Ok(diarize_segs) => {
+                segments = voime::offline_diarize::merge_with_transcript(&segments, &diarize_segs);
+            }
+            Err(e) => eprintln!("[voime] offline diarization failed: {e}"),
+        }
     }
 
     println!();

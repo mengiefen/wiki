@@ -54,6 +54,48 @@ impl ModelManager {
         }
     }
 
+    /// Check the on-disk status of the speakernet embedding ONNX model.
+    pub fn speakernet_status(&self) -> ModelStatus {
+        match fs::metadata(&self.config.embedding_model) {
+            Err(_) => ModelStatus::Missing,
+            Ok(meta) => {
+                if meta.len() > 0 {
+                    ModelStatus::Present
+                } else {
+                    ModelStatus::Corrupt
+                }
+            }
+        }
+    }
+
+    /// Check the on-disk status of the pyannote segmentation ONNX model.
+    pub fn segmentation_model_status(&self) -> ModelStatus {
+        match fs::metadata(&self.config.diarize.segmentation_model) {
+            Err(_) => ModelStatus::Missing,
+            Ok(meta) => {
+                if meta.len() > 0 {
+                    ModelStatus::Present
+                } else {
+                    ModelStatus::Corrupt
+                }
+            }
+        }
+    }
+
+    /// Check the on-disk status of the eres2net batch embedding ONNX model.
+    pub fn batch_embedding_status(&self) -> ModelStatus {
+        match fs::metadata(&self.config.diarize.batch_embedding_model) {
+            Err(_) => ModelStatus::Missing,
+            Ok(meta) => {
+                if meta.len() > 0 {
+                    ModelStatus::Present
+                } else {
+                    ModelStatus::Corrupt
+                }
+            }
+        }
+    }
+
     /// Returns `true` only when both the Whisper model and the VAD model are present.
     pub fn models_ready(&self) -> bool {
         self.model_status() == ModelStatus::Present
@@ -87,6 +129,13 @@ impl ModelManager {
         let resp = reqwest::get(url)
             .await
             .with_context(|| format!("GET {url}"))?;
+
+        anyhow::ensure!(
+            resp.status().is_success(),
+            "HTTP {} downloading {label} from {url}",
+            resp.status()
+        );
+
         let total = resp.content_length();
 
         let pb = ProgressBar::new(total.unwrap_or(0));
@@ -98,6 +147,13 @@ impl ModelManager {
             .progress_chars("=> "),
         );
         pb.set_message(format!("Downloading {label}"));
+
+        // Ensure the destination directory exists (important for user-supplied paths).
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("create dir {:?}", parent))?;
+        }
 
         let tmp_path = dest.with_extension("tmp");
         let mut file = tokio::fs::File::create(&tmp_path)
@@ -147,12 +203,86 @@ impl ModelManager {
         self.download_model(URL, &dest, "silero_vad.onnx").await
     }
 
-    /// Ensure both models are downloaded; called at CLI startup.
+    /// Download the speakernet real-time speaker embedding model if not already present.
+    #[cfg(not(test))]
+    pub async fn ensure_speakernet_model(&self) -> Result<()> {
+        if self.speakernet_status() == ModelStatus::Present {
+            return Ok(());
+        }
+        const URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_speakerverification_speakernet.onnx";
+        self.download_model(
+            URL,
+            &self.config.embedding_model,
+            "nemo_en_speakerverification_speakernet.onnx",
+        )
+        .await
+    }
+
+    /// Download the pyannote segmentation model (batch diarization) if not already present.
+    #[cfg(not(test))]
+    pub async fn ensure_segmentation_model(&self) -> Result<()> {
+        if self.segmentation_model_status() == ModelStatus::Present {
+            return Ok(());
+        }
+        const URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2";
+        // The tarball extracts to a directory; download to a staging file then extract.
+        let dest = &self.config.diarize.segmentation_model;
+        // Ensure the parent directory exists (e.g. sherpa-onnx-pyannote-segmentation-3-0/).
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create segmentation model dir {:?}", parent))?;
+        }
+        let tar_path = dest.parent().unwrap_or(dest).with_extension("tar.bz2");
+        self.download_model(
+            URL,
+            &tar_path,
+            "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        )
+        .await?;
+        // Extract — the archive contains model.onnx at the root of the dir.
+        let output = std::process::Command::new("tar")
+            .args([
+                "-xjf",
+                tar_path.to_str().unwrap_or_default(),
+                "--strip-components=1",
+                "-C",
+                dest.parent().unwrap_or(dest).to_str().unwrap_or_default(),
+            ])
+            .output()
+            .context("tar extraction failed for pyannote segmentation model")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "tar exited non-zero: {:?}",
+            output.status
+        );
+        let _ = fs::remove_file(&tar_path);
+        Ok(())
+    }
+
+    /// Download the eres2net batch speaker embedding model if not already present.
+    #[cfg(not(test))]
+    pub async fn ensure_batch_embedding_model(&self) -> Result<()> {
+        if self.batch_embedding_status() == ModelStatus::Present {
+            return Ok(());
+        }
+        const URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx";
+        self.download_model(
+            URL,
+            &self.config.diarize.batch_embedding_model,
+            "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+        )
+        .await
+    }
+
+    /// Ensure all models are downloaded; called at CLI startup.
     #[cfg(not(test))]
     pub async fn ensure_models(&self) -> Result<()> {
         self.ensure_dirs()?;
         self.ensure_whisper_model().await?;
         self.ensure_vad_model().await?;
+        self.ensure_speakernet_model().await?;
+        self.ensure_segmentation_model().await?;
+        self.ensure_batch_embedding_model().await?;
         Ok(())
     }
 }

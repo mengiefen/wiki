@@ -32,7 +32,12 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
-use voime::{session_store, transcribe::TranscribeRequest};
+use voime::{
+    offline_diarize::{merge_with_transcript, OfflineDiarizer},
+    session_store,
+    transcribe::TranscribeRequest,
+    types::VoiceSegment,
+};
 
 use crate::{
     audio::le_bytes_to_f32,
@@ -179,6 +184,51 @@ async fn handle_meeting_ws(mut socket: WebSocket, state: Arc<AppState>, token: U
                 }
             }
             offset_ms += max_secs * 1000;
+        }
+    }
+
+    // Post-hoc diarization — stamp speaker labels by time overlap.
+    if !utterances.is_empty() {
+        if let Some((seg_path, emb_path)) = state
+            .segmentation_model_path
+            .as_ref()
+            .zip(state.batch_embedding_model_path.as_ref())
+            .map(|(s, e)| (s.clone(), e.clone()))
+        {
+            let num_speakers = state.voice_config.diarize.num_speakers;
+            let cluster_threshold = state.voice_config.diarize.cluster_threshold;
+            let full_audio = pcm_buffer.clone();
+            let voice_segs: Vec<VoiceSegment> = utterances
+                .iter()
+                .map(|u| VoiceSegment {
+                    text: u.raw_text.clone(),
+                    start_ms: u.start_ms,
+                    end_ms: u.end_ms,
+                    speaker: None,
+                    confidence: u.confidence,
+                })
+                .collect();
+
+            let labeled =
+                tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<VoiceSegment>> {
+                    let mut d = OfflineDiarizer::new(
+                        &seg_path,
+                        &emb_path,
+                        num_speakers,
+                        cluster_threshold,
+                    )?;
+                    let diarize_segs = d.process(full_audio)?;
+                    Ok(merge_with_transcript(&voice_segs, &diarize_segs))
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+
+            if let Some(labeled) = labeled {
+                for (u, s) in utterances.iter_mut().zip(labeled.iter()) {
+                    u.speaker = s.speaker.clone();
+                }
+            }
         }
     }
 

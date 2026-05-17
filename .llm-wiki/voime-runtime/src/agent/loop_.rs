@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::path::Path;
-use std::sync::mpsc::Sender;
+use std::sync::{mpsc::Sender, Arc};
 use voime_llm::provider::LlmProvider;
 use voime_llm::tool_types::{ChatResponse, ConversationMessage};
 
@@ -8,24 +8,33 @@ use crate::agent::dispatch;
 use crate::agent::event::AgentEvent;
 use crate::tools::Tool;
 
-const MAX_ITERATIONS: usize = 5;
+/// Default maximum agent-loop iterations; enough for most projects.
+pub const DEFAULT_MAX_ITERATIONS: usize = 8;
 
-pub fn run_agent_loop(
+#[tracing::instrument(skip_all, fields(max_iterations))]
+pub async fn run_agent_loop(
     client: &dyn LlmProvider,
     messages: Vec<ConversationMessage>,
     tools: &[Box<dyn Tool>],
     project_root: Option<&Path>,
     progress: Option<&Sender<AgentEvent>>,
+    max_iterations: usize,
 ) -> Result<ChatResponse> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
     let specs: Vec<_> = tools.iter().map(|tool| tool.spec()).collect();
     let mut msgs = messages;
 
-    for _ in 0..MAX_ITERATIONS {
-        let resp = rt.block_on(client.complete_with_tools(&msgs, &specs))?;
+    let token_cb: Option<Arc<dyn Fn(String) + Send + Sync>> = progress.map(|tx| {
+        let tx = tx.clone();
+        let f: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |token: String| {
+            let _ = tx.send(AgentEvent::LlmToken(token));
+        });
+        f
+    });
+
+    for _ in 0..max_iterations {
+        let resp = client
+            .complete_with_tools_streaming(&msgs, &specs, token_cb.clone())
+            .await?;
         if !resp.has_tool_calls() {
             return Ok(resp);
         }
@@ -43,7 +52,7 @@ pub fn run_agent_loop(
                 });
             }
 
-            let result = dispatch::dispatch(tools, tool_call, project_root);
+            let result = dispatch::dispatch(tools, tool_call, project_root).await;
 
             if let Some(tx) = progress {
                 let _ = tx.send(AgentEvent::ToolResult {
@@ -59,7 +68,9 @@ pub fn run_agent_loop(
         }
     }
 
-    let final_resp = rt.block_on(client.complete_with_tools(&msgs, &[]))?;
+    let final_resp = client
+        .complete_with_tools_streaming(&msgs, &[], token_cb)
+        .await?;
     Ok(final_resp)
 }
 
@@ -75,8 +86,11 @@ mod tests {
     use voime_llm::tool_types::{ToolCall, ToolSpec};
     use voime_llm::types::LlmMessage;
 
+    const TEST_MAX: usize = 5;
+
     struct EchoTool;
 
+    #[async_trait]
     impl Tool for EchoTool {
         fn spec(&self) -> ToolSpec {
             ToolSpec {
@@ -86,7 +100,7 @@ mod tests {
             }
         }
 
-        fn execute(
+        async fn execute(
             &self,
             arguments: &str,
             _project_root: Option<&std::path::Path>,
@@ -126,24 +140,26 @@ mod tests {
             panic!("complete_stream should not be called in loop tests")
         }
 
+        // `complete_with_tools_streaming` uses the documented default fallback to this method.
         async fn complete_with_tools(
             &self,
             _messages: &[ConversationMessage],
             tools: &[ToolSpec],
         ) -> Result<ChatResponse> {
             let idx = self.calls.fetch_add(1, Ordering::SeqCst);
-            if idx >= MAX_ITERATIONS {
+            let mut q = self.responses.lock().unwrap();
+            if idx >= TEST_MAX || q.is_empty() {
                 return Ok(ChatResponse {
                     text: Some(format!("final:{}", tools.len())),
                     tool_calls: vec![],
                 });
             }
-            Ok(self.responses.lock().unwrap().remove(0))
+            Ok(q.remove(0))
         }
     }
 
-    #[test]
-    fn returns_text_only_response_immediately() {
+    #[tokio::test]
+    async fn returns_text_only_response_immediately() {
         let provider = MockProvider::new(vec![ChatResponse {
             text: Some("done".into()),
             tool_calls: vec![],
@@ -156,15 +172,17 @@ mod tests {
             &tools,
             None,
             None,
+            DEFAULT_MAX_ITERATIONS,
         )
+        .await
         .unwrap();
 
         assert_eq!(response.text.as_deref(), Some("done"));
         assert_eq!(provider.call_count(), 1);
     }
 
-    #[test]
-    fn completes_tool_round_trip() {
+    #[tokio::test]
+    async fn completes_tool_round_trip() {
         let provider = MockProvider::new(vec![
             ChatResponse {
                 text: Some("calling tool".into()),
@@ -187,16 +205,18 @@ mod tests {
             &tools,
             None,
             None,
+            DEFAULT_MAX_ITERATIONS,
         )
+        .await
         .unwrap();
 
         assert_eq!(response.text.as_deref(), Some("done after tool"));
         assert_eq!(provider.call_count(), 2);
     }
 
-    #[test]
-    fn respects_max_iterations_cap() {
-        let responses = (0..MAX_ITERATIONS)
+    #[tokio::test]
+    async fn respects_max_iterations_cap() {
+        let responses = (0..TEST_MAX)
             .map(|i| ChatResponse {
                 text: Some(format!("round {i}")),
                 tool_calls: vec![ToolCall {
@@ -215,10 +235,39 @@ mod tests {
             &tools,
             None,
             None,
+            TEST_MAX,
         )
+        .await
         .unwrap();
 
         assert_eq!(response.text.as_deref(), Some("final:0"));
-        assert_eq!(provider.call_count(), MAX_ITERATIONS + 1);
+        assert_eq!(provider.call_count(), TEST_MAX + 1);
+    }
+
+    #[tokio::test]
+    async fn with_max_iterations_one_stops_after_single_tool_round() {
+        let provider = MockProvider::new(vec![ChatResponse {
+            text: Some("round 0".into()),
+            tool_calls: vec![ToolCall {
+                id: "call-0".into(),
+                name: "echo".into(),
+                arguments: "{}".into(),
+            }],
+        }]);
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(EchoTool)];
+
+        let response = run_agent_loop(
+            &provider,
+            vec![ConversationMessage::User("hello".into())],
+            &tools,
+            None,
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.text.as_deref(), Some("final:0"));
+        assert_eq!(provider.call_count(), 2);
     }
 }

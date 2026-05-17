@@ -22,7 +22,7 @@ use std::{
 use tui_input::{backend::crossterm::EventHandler, Input};
 use tui_textarea::TextArea;
 use voime_llm::client::OpenAiCompatClient;
-use voime_runtime::{agent::AgentEvent, planner::LlmPlanner};
+use voime_runtime::{agent::AgentEvent, planner::LlmPlanner, save_plan};
 
 use crate::tui::Utterance;
 
@@ -51,15 +51,32 @@ struct CompletedStep {
 enum WizardStep {
     AskContinue,
     AskHasProject,
-    EnterPath { input: Input },
-    EnterContext { textarea: TextArea<'static> },
+    EnterPath {
+        input: Input,
+    },
+    EnterContext {
+        textarea: TextArea<'static>,
+    },
     Generating {
         spinner_frame: usize,
-        handle: Option<JoinHandle<Result<PathBuf>>>,
+        handle: Option<JoinHandle<Result<(String, String, Option<PathBuf>)>>>,
         rx: Receiver<AgentEvent>,
         events: Vec<AgentEvent>,
+        /// LLM text tokens accumulated as they stream in.
+        streaming_text: String,
+        /// How many events from the *end* to skip (0 = auto-scroll to newest).
+        event_scroll: usize,
     },
-    Result { path: PathBuf },
+    /// Plan text ready for review before saving.
+    Preview {
+        plan: String,
+        project_name: String,
+        project_path: Option<PathBuf>,
+        scroll: usize,
+    },
+    Result {
+        path: PathBuf,
+    },
 }
 
 struct ResultStatus {
@@ -100,11 +117,21 @@ impl FollowupState {
             } if handle.is_finished()
         );
 
-        if let WizardStep::Generating { spinner_frame, rx, events, .. } = &mut self.step {
+        if let WizardStep::Generating {
+            spinner_frame,
+            rx,
+            events,
+            streaming_text,
+            ..
+        } = &mut self.step
+        {
             *spinner_frame = (*spinner_frame + 1) % SPINNER.len();
             // Drain all pending agent events without blocking.
             while let Ok(ev) = rx.try_recv() {
-                events.push(ev);
+                match &ev {
+                    AgentEvent::LlmToken(token) => streaming_text.push_str(token),
+                    _ => events.push(ev),
+                }
             }
         }
 
@@ -120,7 +147,15 @@ impl FollowupState {
         };
 
         match handle.join() {
-            Ok(Ok(path)) => self.set_result(path, "Plan saved.".to_string()),
+            Ok(Ok((plan, project_name, project_path))) => {
+                self.result = None;
+                self.step = WizardStep::Preview {
+                    plan,
+                    project_name,
+                    project_path,
+                    scroll: 0,
+                };
+            }
             // Use full anyhow chain: "context: cause: root cause"
             Ok(Err(err)) => self.set_error(format!("{err:#}")),
             Err(_) => self.set_error("planner thread panicked".to_string()),
@@ -156,32 +191,45 @@ impl FollowupState {
         // ~/.config/voime/llm.json (so the wizard works even when --llm wasn't passed).
         let prebuilt = self.llm_client.clone();
         let handle = std::thread::spawn(move || {
-            use voime_llm::{client::OpenAiCompatClient, presets::Presets, types::ProviderConfig};
-            let client = match prebuilt {
-                Some(c) => c,
-                None => {
-                    let cfg = ProviderConfig::from_default_locations().unwrap_or_else(|_| {
-                        Presets::llamacpp("unsloth/gemma-4-E2B-it-GGUF:Q4_K_M")
-                    })
-                    // Agentic loop makes multiple LLM calls; each can take 30-60s on local hardware.
-                    .with_timeout(180)
-                    // Keep thinking enabled but capped — fast enough for tool calls.
-                    .with_enable_thinking(true)
-                    .with_thinking_budget(256);
-                    OpenAiCompatClient::new(cfg)
-                }
-            };
-            let planner = LlmPlanner::new(&client, project_path.clone())
-                .with_progress(tx);
-            // Save the raw transcript alongside the AI plan (best-effort).
-            let _ = save_raw_transcript(
-                &project_name,
-                project_path.as_deref(),
-                &transcript,
-                &context,
-            );
-            let plan = planner.run(&transcript, &context)?;
-            planner.save(&plan, &project_name)
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| anyhow::anyhow!(e))?
+                .block_on(async move {
+                    use voime_llm::{
+                        client::OpenAiCompatClient, presets::Presets, types::ProviderConfig,
+                    };
+                    let (client, max_iter_override) = match prebuilt {
+                        Some(c) => (c, None),
+                        None => {
+                            let cfg = ProviderConfig::from_default_locations()
+                                .unwrap_or_else(|_| {
+                                    Presets::llamacpp("unsloth/gemma-4-E2B-it-GGUF:Q4_K_M")
+                                })
+                                // Agentic loop makes multiple LLM calls; each can take 30-60s on local hardware.
+                                .with_timeout(180)
+                                // Keep thinking enabled but capped — fast enough for tool calls.
+                                .with_enable_thinking(true)
+                                .with_thinking_budget(256);
+                            let max_iter = cfg.max_iterations;
+                            (OpenAiCompatClient::new(cfg), max_iter)
+                        }
+                    };
+                    let mut planner =
+                        LlmPlanner::new(&client, project_path.clone()).with_progress(tx);
+                    if let Some(n) = max_iter_override {
+                        planner = planner.with_max_iterations(n);
+                    }
+                    // Save the raw transcript alongside the AI plan (best-effort).
+                    let _ = save_raw_transcript(
+                        &project_name,
+                        project_path.as_deref(),
+                        &transcript,
+                        &context,
+                    );
+                    let plan = planner.run(&transcript, &context).await?;
+                    Ok((plan, project_name, project_path))
+                })
         });
         self.result = None;
         self.step = WizardStep::Generating {
@@ -189,6 +237,8 @@ impl FollowupState {
             handle: Some(handle),
             rx,
             events: Vec::new(),
+            streaming_text: String::new(),
+            event_scroll: 0,
         };
     }
 
@@ -337,7 +387,74 @@ fn handle_key(state: &mut FollowupState, key: KeyEvent) -> Action {
     }
 
     match state.step {
-        WizardStep::Generating { .. } => Action::Continue,
+        WizardStep::Generating {
+            ref mut event_scroll,
+            ref events,
+            ..
+        } => {
+            let max_scroll = events.len().saturating_sub(1);
+            match key.code {
+                KeyCode::Char('k') | KeyCode::Up => {
+                    *event_scroll = event_scroll.saturating_add(1).min(max_scroll);
+                }
+                KeyCode::Char('j') | KeyCode::Down => {
+                    *event_scroll = event_scroll.saturating_sub(1);
+                }
+                KeyCode::PageUp => {
+                    *event_scroll = event_scroll.saturating_add(5).min(max_scroll);
+                }
+                KeyCode::PageDown => {
+                    *event_scroll = event_scroll.saturating_sub(5);
+                }
+                KeyCode::Char('G') => {
+                    *event_scroll = 0;
+                }
+                _ => {}
+            }
+            Action::Continue
+        }
+        WizardStep::Preview {
+            ref plan,
+            ref project_name,
+            ref project_path,
+            ref mut scroll,
+        } => {
+            match key.code {
+                KeyCode::Enter => {
+                    let plan = plan.clone();
+                    let project_name = project_name.clone();
+                    let project_path = project_path.clone();
+                    match save_plan(&plan, &project_name) {
+                        Ok(path) => state.set_result(path, "Plan saved.".to_string()),
+                        Err(e) => state.set_error(format!("{e:#}")),
+                    }
+                    drop(project_path);
+                }
+                KeyCode::Char('q') | KeyCode::Esc => {
+                    state.set_error("Cancelled.".to_string());
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    *scroll = scroll.saturating_sub(1);
+                }
+                KeyCode::Char('j') | KeyCode::Down => {
+                    *scroll = scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    *scroll = scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    *scroll = scroll.saturating_add(10);
+                }
+                KeyCode::Char('g') => {
+                    *scroll = 0;
+                }
+                KeyCode::Char('G') => {
+                    *scroll = usize::MAX;
+                }
+                _ => {}
+            }
+            Action::Continue
+        }
         WizardStep::Result { .. } => Action::Quit,
         _ => Action::Continue,
     }
@@ -361,9 +478,15 @@ fn draw(f: &mut Frame, state: &FollowupState) {
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("voime", Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "voime",
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" › ", Style::default().fg(DIM)),
-            Span::styled("Plan", Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Plan",
+                Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+            ),
         ])),
         chunks[0],
     );
@@ -390,7 +513,10 @@ fn draw(f: &mut Frame, state: &FollowupState) {
                 )])
             })
             .collect();
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_chunks[0]);
+        f.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            body_chunks[0],
+        );
     }
 
     draw_active(f, body_chunks[1], state);
@@ -432,7 +558,11 @@ fn draw_active(f: &mut Frame, area: Rect, state: &FollowupState) {
         WizardStep::EnterPath { input } => {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Length(3)])
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Length(3),
+                ])
                 .split(area);
             f.render_widget(Paragraph::new(active_header("Project path:")), chunks[0]);
             let input_area = chunks[2];
@@ -447,45 +577,124 @@ fn draw_active(f: &mut Frame, area: Rect, state: &FollowupState) {
         WizardStep::EnterContext { textarea } => {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(1), Constraint::Length(1), Constraint::Min(3)])
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Min(3),
+                ])
                 .split(area);
-            f.render_widget(Paragraph::new(active_header("Additional context:")), chunks[0]);
+            f.render_widget(
+                Paragraph::new(active_header("Additional context:")),
+                chunks[0],
+            );
             f.render_widget(textarea, chunks[2]);
         }
-        WizardStep::Generating { spinner_frame, events, .. } => {
+        WizardStep::Generating {
+            spinner_frame,
+            events,
+            streaming_text,
+            event_scroll,
+            ..
+        } => {
             let spinner = SPINNER[*spinner_frame % SPINNER.len()];
-            let mut lines = vec![
-                active_header("Generating plan…"),
-                Line::default(),
-                Line::from(vec![
-                    Span::styled(format!("{spinner} "), Style::default().fg(CYAN)),
-                    Span::styled("Agent is exploring…", Style::default().fg(WHITE)),
-                ]),
-            ];
 
-            // Show the most recent events, newest at the bottom.
-            // Reserve ~3 header lines; show as many events as fit (2 lines each).
-            let max_visible = (area.height.saturating_sub(4) / 2) as usize;
-            let start = events.len().saturating_sub(max_visible.max(1));
-            for ev in &events[start..] {
-                match ev {
-                    AgentEvent::ToolCall { name, args_preview } => {
-                        lines.push(Line::default());
-                        lines.push(Line::from(vec![
-                            Span::styled("→ ", Style::default().fg(CYAN)),
-                            Span::styled(name.clone(), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-                            Span::styled(format!("  {args_preview}"), Style::default().fg(DIM)),
-                        ]));
-                    }
-                    AgentEvent::ToolResult { result_preview, .. } => {
-                        lines.push(Line::from(vec![
-                            Span::styled("  ✓ ", Style::default().fg(GREEN)),
-                            Span::styled(result_preview.clone(), Style::default().fg(DIM)),
-                        ]));
+            if streaming_text.is_empty() {
+                // No tokens yet — show tool call feed
+                let mut lines = vec![
+                    active_header("Generating plan…"),
+                    Line::default(),
+                    Line::from(vec![
+                        Span::styled(format!("{spinner} "), Style::default().fg(CYAN)),
+                        Span::styled("Agent is exploring…", Style::default().fg(WHITE)),
+                    ]),
+                ];
+
+                let max_visible = (area.height.saturating_sub(4) / 2) as usize;
+                let end = events.len().saturating_sub(*event_scroll);
+                let start = end.saturating_sub(max_visible.max(1));
+                for ev in &events[start..end] {
+                    match ev {
+                        AgentEvent::ToolCall { name, args_preview } => {
+                            lines.push(Line::default());
+                            lines.push(Line::from(vec![
+                                Span::styled("→ ", Style::default().fg(CYAN)),
+                                Span::styled(
+                                    name.clone(),
+                                    Style::default().fg(WHITE).add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(format!("  {args_preview}"), Style::default().fg(DIM)),
+                            ]));
+                        }
+                        AgentEvent::ToolResult { result_preview, .. } => {
+                            lines.push(Line::from(vec![
+                                Span::styled("  ✓ ", Style::default().fg(GREEN)),
+                                Span::styled(result_preview.clone(), Style::default().fg(DIM)),
+                            ]));
+                        }
+                        AgentEvent::LlmToken(_) => {}
                     }
                 }
-            }
+                f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+            } else {
+                // Tokens arriving — split area: tool feed (top ~4 rows) + streaming text (rest)
+                let split = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(4), Constraint::Min(1)])
+                    .split(area);
 
+                // Compact tool summary at top
+                let last_tool = events.iter().rev().find_map(|ev| match ev {
+                    AgentEvent::ToolCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                });
+                let summary = if let Some(name) = last_tool {
+                    format!("{spinner} Writing plan  (last tool: {name})")
+                } else {
+                    format!("{spinner} Writing plan…")
+                };
+                let header = vec![
+                    active_header("Generating plan…"),
+                    Line::default(),
+                    Line::from(vec![Span::styled(summary, Style::default().fg(CYAN))]),
+                ];
+                f.render_widget(Paragraph::new(header).wrap(Wrap { trim: false }), split[0]);
+
+                // Streaming text — show the last N lines that fit the area
+                let text_lines: Vec<Line<'static>> = streaming_text
+                    .lines()
+                    .map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(WHITE))))
+                    .collect();
+                let visible_h = split[1].height as usize;
+                let skip = text_lines.len().saturating_sub(visible_h);
+                f.render_widget(
+                    Paragraph::new(text_lines[skip..].to_vec()).wrap(Wrap { trim: false }),
+                    split[1],
+                );
+            }
+        }
+        WizardStep::Preview { plan, scroll, .. } => {
+            let mut lines = vec![active_header("Review plan"), Line::default()];
+            let plan_lines: Vec<Line<'static>> = plan
+                .lines()
+                .map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(WHITE))))
+                .collect();
+            let max_visible = area.height.saturating_sub(5) as usize;
+            let total = plan_lines.len();
+            let start = if *scroll >= total {
+                total.saturating_sub(max_visible.max(1))
+            } else {
+                (*scroll).min(total.saturating_sub(max_visible.max(1)))
+            };
+            let end = (start + max_visible).min(total);
+            lines.extend_from_slice(&plan_lines[start..end]);
+            lines.push(Line::default());
+            lines.push(Line::from(vec![Span::styled(
+                format!(
+                    "Enter save · q cancel · j/k scroll  ({}/{total})",
+                    start + 1
+                ),
+                Style::default().fg(DIM),
+            )]));
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
         }
         WizardStep::Result { path } => {
@@ -494,7 +703,11 @@ fn draw_active(f: &mut Frame, area: Rect, state: &FollowupState) {
             lines.push(Line::default());
             if let Some(status) = status {
                 let color = if status.is_error { RED } else { GREEN };
-                let prefix = if status.is_error { "✗  Error: " } else { "✓  " };
+                let prefix = if status.is_error {
+                    "✗  Error: "
+                } else {
+                    "✓  "
+                };
                 lines.push(Line::from(vec![Span::styled(
                     format!("{prefix}{}", status.message),
                     Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -519,8 +732,14 @@ fn draw_active(f: &mut Frame, area: Rect, state: &FollowupState) {
 
 fn active_header(label: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled("◆  ", Style::default().fg(BLUE).add_modifier(Modifier::BOLD)),
-        Span::styled(label.to_string(), Style::default().fg(BLUE).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "◆  ",
+            Style::default().fg(BLUE).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            label.to_string(),
+            Style::default().fg(BLUE).add_modifier(Modifier::BOLD),
+        ),
     ])
 }
 
@@ -530,7 +749,8 @@ fn active_hint(state: &FollowupState) -> Line<'static> {
         WizardStep::AskHasProject => "y add path · Enter untitled · Esc skip",
         WizardStep::EnterPath { .. } => "Enter confirm · Esc back",
         WizardStep::EnterContext { .. } => "Ctrl-D finish · Esc finish",
-        WizardStep::Generating { .. } => "Generating plan…",
+        WizardStep::Generating { .. } => "k/j scroll · G bottom  (generating…)",
+        WizardStep::Preview { .. } => "Enter save · q cancel · j/k scroll",
         WizardStep::Result { .. } => "Press any key to exit",
     };
     Line::from(Span::styled(text.to_string(), Style::default().fg(DIM)))

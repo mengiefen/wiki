@@ -113,4 +113,12 @@ pub struct AppState {
     /// `None` when the model file was not found at startup — speaker
     /// enrollment and real-time identification will return 503.
     pub embedding_model_path: Option<PathBuf>,
+
+    /// Path to the pyannote segmentation ONNX model for batch diarization.
+    /// `None` when the model file was not found at startup — POST /diarize returns 503.
+    pub segmentation_model_path: Option<PathBuf>,
+
+    /// Path to the eres2net batch speaker embedding ONNX model.
+    /// `None` when the model file was not found at startup — POST /diarize returns 503.
+    pub batch_embedding_model_path: Option<PathBuf>,
 }

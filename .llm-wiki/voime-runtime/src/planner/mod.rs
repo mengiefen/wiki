@@ -5,6 +5,7 @@ use voime_llm::provider::LlmProvider;
 use voime_llm::tool_types::ConversationMessage;
 
 use crate::agent::event::AgentEvent;
+use crate::agent::loop_::DEFAULT_MAX_ITERATIONS;
 use crate::agent::run_agent_loop;
 use crate::planner::prompt::SYSTEM_PROMPT;
 use crate::tools::default_tools;
@@ -15,6 +16,7 @@ pub struct LlmPlanner<'a> {
     client: &'a dyn LlmProvider,
     project_path: Option<PathBuf>,
     progress_tx: Option<Sender<AgentEvent>>,
+    max_iterations: usize,
 }
 
 impl<'a> LlmPlanner<'a> {
@@ -23,6 +25,7 @@ impl<'a> LlmPlanner<'a> {
             client,
             project_path,
             progress_tx: None,
+            max_iterations: DEFAULT_MAX_ITERATIONS,
         }
     }
 
@@ -32,7 +35,13 @@ impl<'a> LlmPlanner<'a> {
         self
     }
 
-    pub fn run(&self, transcript: &str, extra_context: &str) -> Result<String> {
+    /// Override the maximum number of agent-loop iterations (default: [`DEFAULT_MAX_ITERATIONS`]).
+    pub fn with_max_iterations(mut self, n: usize) -> Self {
+        self.max_iterations = n;
+        self
+    }
+
+    pub async fn run(&self, transcript: &str, extra_context: &str) -> Result<String> {
         let user_prompt =
             build_user_prompt(transcript, extra_context, self.project_path.as_deref());
         let messages = vec![
@@ -46,23 +55,30 @@ impl<'a> LlmPlanner<'a> {
             &tools,
             self.project_path.as_deref(),
             self.progress_tx.as_ref(),
-        )?;
+            self.max_iterations,
+        )
+        .await?;
         Ok(resp.text_or_empty().to_string())
     }
 
     pub fn save(&self, plan: &str, project_name: &str) -> Result<PathBuf> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot find home directory"))?;
-        self.save_to_base(plan, project_name, &home.join(".plans"))
+        save_plan(plan, project_name)
     }
+}
 
-    pub(crate) fn save_to_base(&self, plan: &str, project_name: &str, base_dir: &Path) -> Result<PathBuf> {
-        let base = base_dir.join(project_name);
-        std::fs::create_dir_all(&base)?;
-        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let path = base.join(format!("{date}.md"));
-        std::fs::write(&path, plan)?;
-        Ok(path)
-    }
+pub(crate) fn save_plan_to_dir(plan: &str, project_name: &str, base_dir: &Path) -> Result<PathBuf> {
+    let dir = base_dir.join(project_name);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.md", chrono::Local::now().format("%Y-%m-%d")));
+    std::fs::write(&path, plan)?;
+    Ok(path)
+}
+
+/// Save a plan to `~/.plans/<project_name>/<date>.md` without needing a planner instance.
+/// Useful for saving from the TUI preview step after the agent has already finished.
+pub fn save_plan(plan: &str, project_name: &str) -> Result<PathBuf> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot find home directory"))?;
+    save_plan_to_dir(plan, project_name, &home.join(".plans"))
 }
 
 fn build_user_prompt(transcript: &str, extra: &str, project_path: Option<&Path>) -> String {
@@ -140,15 +156,26 @@ mod tests {
     }
 
     #[test]
-    fn save_to_base_writes_plan_file() {
+    fn save_plan_to_dir_writes_plan_file() {
         let temp = TempDir::new().unwrap();
-        let planner = LlmPlanner::new(&NoopProvider, None);
-
-        let path = planner
-            .save_to_base("# Plan", "demo-project", temp.path())
-            .unwrap();
+        let path = save_plan_to_dir("# Plan", "demo-project", temp.path()).unwrap();
 
         assert!(path.exists());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "# Plan");
+    }
+
+    #[test]
+    fn save_plan_helper_writes_expected_project_path() {
+        let temp = TempDir::new().unwrap();
+        let path = save_plan_to_dir("# Free Plan", "free-project", temp.path()).unwrap();
+
+        assert!(path.starts_with(temp.path().join("free-project")));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Free Plan");
+    }
+
+    #[test]
+    fn with_max_iterations_sets_field() {
+        let planner = LlmPlanner::new(&NoopProvider, None).with_max_iterations(12);
+        assert_eq!(planner.max_iterations, 12);
     }
 }

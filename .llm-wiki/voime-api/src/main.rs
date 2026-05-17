@@ -73,6 +73,16 @@ struct Args {
     #[arg(long)]
     embedding_model: Option<PathBuf>,
 
+    /// Path to the pyannote segmentation ONNX model for batch diarization.
+    /// Defaults to `<models-dir>/sherpa-onnx-pyannote-segmentation-3-0/model.onnx`.
+    #[arg(long)]
+    segmentation_model: Option<PathBuf>,
+
+    /// Path to the eres2net batch speaker embedding ONNX model.
+    /// Defaults to `<models-dir>/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx`.
+    #[arg(long)]
+    batch_embedding_model: Option<PathBuf>,
+
     /// Milliseconds of trailing silence that end a VAD segment.
     #[arg(long, default_value_t = 2000)]
     silence_ms: u64,
@@ -118,21 +128,49 @@ async fn run() -> anyhow::Result<()> {
         .speakers_dir
         .unwrap_or_else(|| home.join(".config/cdd-desk/speakers"));
 
-    // Resolve embedding model path: explicit flag → default location in models_dir.
-    let embedding_model_path = args
+    // Resolve all three diarization model paths (explicit flag → default under models_dir).
+    let speakernet_path = args
         .embedding_model
         .unwrap_or_else(|| models_dir.join("nemo_en_speakerverification_speakernet.onnx"));
-    // Only advertise it if the file actually exists (optional model).
-    let embedding_model_path: Option<PathBuf> = if embedding_model_path.exists() {
-        info!(
-            "Speaker embedding model: {}",
-            embedding_model_path.display()
-        );
-        Some(embedding_model_path.clone())
+    let segmentation_path = args
+        .segmentation_model
+        .unwrap_or_else(|| models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"));
+    let batch_embedding_path = args.batch_embedding_model.unwrap_or_else(|| {
+        models_dir.join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx")
+    });
+
+    // Speakernet is optional — routes return 503 if missing.
+    let embedding_model_path: Option<PathBuf> = if speakernet_path.exists() {
+        info!("Speaker embedding model: {}", speakernet_path.display());
+        Some(speakernet_path.clone())
     } else {
         warn!(
             "Speaker embedding model not found at {} — speaker identification disabled",
-            embedding_model_path.display()
+            speakernet_path.display()
+        );
+        None
+    };
+
+    // Segmentation model (pyannote) — batch diarization returns 503 if missing.
+    let segmentation_model_path: Option<PathBuf> = if segmentation_path.exists() {
+        info!("Segmentation model: {}", segmentation_path.display());
+        Some(segmentation_path.clone())
+    } else {
+        warn!(
+            "Segmentation model not found at {} — POST /diarize disabled",
+            segmentation_path.display()
+        );
+        None
+    };
+
+    // Batch embedding model (eres2net) — batch diarization returns 503 if missing.
+    let batch_embedding_model_path: Option<PathBuf> = if batch_embedding_path.exists() {
+        info!("Batch embedding model: {}", batch_embedding_path.display());
+        Some(batch_embedding_path.clone())
+    } else {
+        warn!(
+            "Batch embedding model not found at {} — POST /diarize disabled",
+            batch_embedding_path.display()
         );
         None
     };
@@ -144,11 +182,10 @@ async fn run() -> anyhow::Result<()> {
         language: Language::English,
         vad_silence_ms: args.silence_ms,
         max_duration_secs: args.max_secs,
-        embedding_model: models_dir.join("nemo_en_speakerverification_speakernet.onnx"),
+        embedding_model: speakernet_path,
         diarize: DiarizeConfig {
-            segmentation_model: models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
-            batch_embedding_model: models_dir
-                .join("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"),
+            segmentation_model: segmentation_path,
+            batch_embedding_model: batch_embedding_path,
             ..DiarizeConfig::default()
         },
     });
@@ -239,6 +276,8 @@ async fn run() -> anyhow::Result<()> {
         voice_config,
         db_path,
         embedding_model_path,
+        segmentation_model_path,
+        batch_embedding_model_path,
     });
 
     // ── Router + server ───────────────────────────────────────────────────────

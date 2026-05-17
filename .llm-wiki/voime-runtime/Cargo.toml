@@ -7,13 +7,14 @@ edition = "2021"
 voime-llm = { path = "../voime-llm" }
 anyhow = "1"
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 glob = "0.3"
+tracing = "0.1"
+async-trait = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread"] }
-async-trait = "0.1"
 futures = "0.3"

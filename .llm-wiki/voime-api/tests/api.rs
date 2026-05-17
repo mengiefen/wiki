@@ -58,6 +58,8 @@ fn make_state(api_token: Option<&str>) -> (Arc<AppState>, tempfile::TempDir) {
         voice_config: Arc::new(VoiceConfig::default_with_model(WhisperModel::TinyEn)),
         db_path: tmp.path().join("test.db"),
         embedding_model_path: None,
+        segmentation_model_path: None,
+        batch_embedding_model_path: None,
     });
 
     (state, tmp)
@@ -79,6 +81,8 @@ fn make_state_with_model(api_token: Option<&str>) -> (Arc<AppState>, tempfile::T
         voice_config: Arc::new(VoiceConfig::default_with_model(WhisperModel::TinyEn)),
         db_path: tmp.path().join("test.db"),
         embedding_model_path: None,
+        segmentation_model_path: None,
+        batch_embedding_model_path: None,
     });
 
     (state, tmp)

@@ -71,6 +71,11 @@ pub struct ProviderConfig {
     /// `None` leaves the budget at the model/server default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<u32>,
+    /// Maximum agent-loop iterations for the planner.
+    /// Overrides the compile-time default when set via `llm.json`.
+    /// Values 8–12 cover most projects; increase for very large codebases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_iterations: Option<usize>,
 }
 
 impl ProviderConfig {
@@ -88,6 +93,7 @@ impl ProviderConfig {
             temperature: None,
             enable_thinking: None,
             thinking_budget: None,
+            max_iterations: None,
         }
     }
 
@@ -132,6 +138,11 @@ impl ProviderConfig {
         self
     }
 
+    /// Override the planner's maximum agent-loop iteration count.
+    pub fn with_max_iterations(mut self, n: usize) -> Self {
+        self.max_iterations = Some(n);
+        self
+    }
 
     /// Read config from environment variables:
     ///
@@ -157,10 +168,9 @@ impl ProviderConfig {
             temperature: None,
             enable_thinking: None,
             thinking_budget: None,
+            max_iterations: None,
         })
     }
-
-    // ── File loading ───────────────────────────────────────────────────────
 
     /// Load config from a JSON file at `path`.
     ///
@@ -245,6 +255,7 @@ impl ProviderConfig {
             temperature: Option<f32>,
             enable_thinking: Option<bool>,
             thinking_budget: Option<u32>,
+            max_iterations: Option<usize>,
         }
 
         let p: Partial = serde_json::from_str(s).context("invalid JSON")?;
@@ -256,6 +267,7 @@ impl ProviderConfig {
             temperature: p.temperature,
             enable_thinking: p.enable_thinking,
             thinking_budget: p.thinking_budget,
+            max_iterations: p.max_iterations,
         })
     }
 }

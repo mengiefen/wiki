@@ -81,22 +81,15 @@ pub async fn diarize(
 
     let bytes = wav_bytes.ok_or_else(|| AppError::bad_request("missing 'audio' field"))?;
 
-    // Paths to the diarization models.
-    let seg_model = state.voice_config.diarize.segmentation_model.clone();
-    let emb_model = state.voice_config.diarize.batch_embedding_model.clone();
-
-    if !seg_model.exists() {
-        return Err(AppError::service_unavailable(format!(
-            "segmentation model not found at {}",
-            seg_model.display()
-        )));
-    }
-    if !emb_model.exists() {
-        return Err(AppError::service_unavailable(format!(
-            "diarization embedding model not found at {}",
-            emb_model.display()
-        )));
-    }
+    // Use model paths validated at startup — return 503 if either is absent.
+    let seg_model = state
+        .segmentation_model_path
+        .clone()
+        .ok_or_else(|| AppError::service_unavailable("segmentation model not found at startup — run with --segmentation-model or `voime download-models`".to_string()))?;
+    let emb_model = state
+        .batch_embedding_model_path
+        .clone()
+        .ok_or_else(|| AppError::service_unavailable("batch embedding model not found at startup — run with --batch-embedding-model or `voime download-models`".to_string()))?;
 
     // Decode + diarize in a blocking task (CPU-bound).
     let segments = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<_>> {

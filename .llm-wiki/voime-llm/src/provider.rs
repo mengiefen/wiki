@@ -69,6 +69,21 @@ pub trait LlmProvider: Send + Sync {
             tool_calls: vec![],
         })
     }
+
+    /// Like [`complete_with_tools`] but calls `on_token` with each text chunk
+    /// as it arrives from the server, enabling real-time display.
+    ///
+    /// Default impl ignores the callback and falls back to [`complete_with_tools`].
+    /// Override in providers that support SSE streaming.
+    #[allow(unused_variables)]
+    async fn complete_with_tools_streaming(
+        &self,
+        messages: &[ConversationMessage],
+        tools: &[ToolSpec],
+        on_token: Option<std::sync::Arc<dyn Fn(String) + Send + Sync>>,
+    ) -> Result<ChatResponse> {
+        self.complete_with_tools(messages, tools).await
+    }
 }
 
 #[cfg(test)]

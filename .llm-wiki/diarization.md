@@ -1,6 +1,15 @@
-# Diarization Plan
+# Diarization — Implementation Reference
 
-## Current State (What's Broken)
+> **Status: fully implemented** (as of 2026-05-13).  
+> This file was the original planning doc; it is kept here for historical context.  
+> See [voime-main/README.md](voime-main/README.md) for the operational guide and  
+> [`docs/DIARIZATION.md`](docs/DIARIZATION.md) for the technical reference.
+
+---
+
+# Original Planning Notes (archived)
+
+## State at planning time (What Was Broken)
 
 ### Critical bugs
 

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::path::Path;
 use voime_llm::tool_types::ToolSpec;
@@ -8,6 +9,7 @@ use crate::tools::Tool;
 
 pub struct ListFilesTool;
 
+#[async_trait]
 impl Tool for ListFilesTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -24,7 +26,7 @@ impl Tool for ListFilesTool {
         }
     }
 
-    fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
+    async fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
         let args: Value = serde_json::from_str(arguments)?;
         let pattern = args["pattern"]
             .as_str()
@@ -79,8 +81,8 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    #[test]
-    fn lists_matching_files() {
+    #[tokio::test]
+    async fn lists_matching_files() {
         let root = TempDir::new().unwrap();
         let src = root.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -90,6 +92,7 @@ mod tests {
 
         let result = ListFilesTool
             .execute(r#"{"pattern":"*.rs","dir":"src"}"#, Some(root.path()))
+            .await
             .unwrap();
         let lines: Vec<_> = result.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -97,8 +100,8 @@ mod tests {
         assert!(lines.contains(&"src/main.rs"));
     }
 
-    #[test]
-    fn limits_results_to_fifty() {
+    #[tokio::test]
+    async fn limits_results_to_fifty() {
         let root = TempDir::new().unwrap();
         let src = root.path().join("many");
         std::fs::create_dir_all(&src).unwrap();
@@ -108,6 +111,7 @@ mod tests {
 
         let result = ListFilesTool
             .execute(r#"{"pattern":"*.txt","dir":"many"}"#, Some(root.path()))
+            .await
             .unwrap();
         assert_eq!(result.lines().count(), 50);
     }

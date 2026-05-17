@@ -63,6 +63,7 @@ pub async fn put_config(
         temperature: b.temperature,
         enable_thinking: b.enable_thinking,
         thinking_budget: None,
+        max_iterations: None,
     });
 
     *state.llm_config.write().await = new_cfg;

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 use voime_llm::tool_types::ToolSpec;
@@ -7,6 +8,7 @@ use crate::tools::Tool;
 
 pub struct ReadFileTool;
 
+#[async_trait]
 impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -23,7 +25,7 @@ impl Tool for ReadFileTool {
         }
     }
 
-    fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
+    async fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
         let args: Value = serde_json::from_str(arguments)?;
         let path_str = args["path"]
             .as_str()
@@ -105,26 +107,28 @@ mod tests {
         assert!(err.to_string().contains("outside project root"));
     }
 
-    #[test]
-    fn reads_file_contents_successfully() {
+    #[tokio::test]
+    async fn reads_file_contents_successfully() {
         let root = TempDir::new().unwrap();
         let file = root.path().join("plan.md");
         std::fs::write(&file, "hello runtime").unwrap();
 
         let result = ReadFileTool
             .execute(r#"{"path":"plan.md"}"#, Some(root.path()))
+            .await
             .unwrap();
         assert_eq!(result, "hello runtime");
     }
 
-    #[test]
-    fn truncates_large_files() {
+    #[tokio::test]
+    async fn truncates_large_files() {
         let root = TempDir::new().unwrap();
         let file = root.path().join("large.txt");
         std::fs::write(&file, "a".repeat(8 * 1024 + 32)).unwrap();
 
         let result = ReadFileTool
             .execute(r#"{"path":"large.txt"}"#, Some(root.path()))
+            .await
             .unwrap();
         assert!(result.ends_with("\n[truncated]"));
         assert_eq!(result.len(), 8 * 1024 + "\n[truncated]".len());

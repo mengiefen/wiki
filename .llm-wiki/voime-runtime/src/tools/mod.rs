@@ -1,9 +1,15 @@
 use anyhow::Result;
+use async_trait::async_trait;
 use voime_llm::tool_types::ToolSpec;
 
+#[async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
-    fn execute(&self, arguments: &str, project_root: Option<&std::path::Path>) -> Result<String>;
+    async fn execute(
+        &self,
+        arguments: &str,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<String>;
 }
 
 pub mod grep_search;

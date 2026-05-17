@@ -216,9 +216,10 @@ impl Language {
 
 // ── WhisperModel ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WhisperModel {
     // ── English-only (smaller, more accurate for EN) ──
+    #[default]
     TinyEn,
     BaseEn,
     SmallEn,
@@ -300,6 +301,15 @@ impl VoiceConfig {
     pub fn default_with_model(whisper_model: WhisperModel) -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let models_dir = home.join(".local/share/cdd-desk/voice-models");
+        Self::default_with_models_dir_and_model(models_dir, whisper_model)
+    }
+
+    pub fn default_with_models_dir(models_dir: std::path::PathBuf) -> Self {
+        Self::default_with_models_dir_and_model(models_dir, WhisperModel::default())
+    }
+
+    pub fn default_with_models_dir_and_model(models_dir: std::path::PathBuf, whisper_model: WhisperModel) -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let diarize = DiarizeConfig {
             segmentation_model: models_dir.join("sherpa-onnx-pyannote-segmentation-3-0/model.onnx"),
             batch_embedding_model: models_dir
@@ -334,6 +344,12 @@ impl VoiceConfig {
 
     pub fn silero_vad_path(&self) -> PathBuf {
         self.models_dir.join("silero_vad.onnx")
+    }
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self::default_with_model(WhisperModel::default())
     }
 }
 

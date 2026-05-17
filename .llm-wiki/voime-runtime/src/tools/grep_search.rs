@@ -1,4 +1,5 @@
 use anyhow::Result;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -10,6 +11,7 @@ use crate::tools::Tool;
 
 pub struct GrepSearchTool;
 
+#[async_trait]
 impl Tool for GrepSearchTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -27,7 +29,7 @@ impl Tool for GrepSearchTool {
         }
     }
 
-    fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
+    async fn execute(&self, arguments: &str, project_root: Option<&Path>) -> Result<String> {
         let args: Value = serde_json::from_str(arguments)?;
         let pattern = args["pattern"]
             .as_str()
@@ -114,8 +116,8 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    #[test]
-    fn finds_case_insensitive_matches() {
+    #[tokio::test]
+    async fn finds_case_insensitive_matches() {
         let root = TempDir::new().unwrap();
         let src = root.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -124,12 +126,13 @@ mod tests {
 
         let result = GrepSearchTool
             .execute(r#"{"pattern":"hello","dir":"src"}"#, Some(root.path()))
+            .await
             .unwrap();
         assert_eq!(result.trim(), "src/alpha.txt:1:Hello World");
     }
 
-    #[test]
-    fn searches_single_file_when_path_is_given() {
+    #[tokio::test]
+    async fn searches_single_file_when_path_is_given() {
         let root = TempDir::new().unwrap();
         let src = root.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -141,12 +144,13 @@ mod tests {
                 r#"{"pattern":"match","path":"src/beta.txt"}"#,
                 Some(root.path()),
             )
+            .await
             .unwrap();
         assert_eq!(result.trim(), "src/beta.txt:1:match here too");
     }
 
-    #[test]
-    fn limits_matches_to_twenty() {
+    #[tokio::test]
+    async fn limits_matches_to_twenty() {
         let root = TempDir::new().unwrap();
         let src = root.path().join("src");
         std::fs::create_dir_all(&src).unwrap();
@@ -158,6 +162,7 @@ mod tests {
 
         let result = GrepSearchTool
             .execute(r#"{"pattern":"match","dir":"src"}"#, Some(root.path()))
+            .await
             .unwrap();
         assert_eq!(result.lines().count(), 20);
     }

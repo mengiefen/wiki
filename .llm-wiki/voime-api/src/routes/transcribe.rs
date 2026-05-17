@@ -11,7 +11,11 @@ use std::sync::Arc;
 use axum::{extract::State, response::IntoResponse, Json};
 use serde_json::json;
 
-use voime::transcribe::TranscribeRequest;
+use voime::{
+    offline_diarize::{merge_with_transcript, OfflineDiarizer},
+    transcribe::TranscribeRequest,
+    types::VoiceSegment,
+};
 
 use crate::{audio::wav_to_pcm, error::AppError, state::AppState, types::ApiUtterance};
 
@@ -67,12 +71,28 @@ pub async fn transcribe(
         ))
     })?;
 
-    // Decode + transcribe in blocking thread (both CPU-bound).
+    // Grab diarization config before moving state into the closure.
+    let diarize_paths = state
+        .segmentation_model_path
+        .as_ref()
+        .zip(state.batch_embedding_model_path.as_ref())
+        .map(|(s, e)| (s.clone(), e.clone()));
+    let num_speakers = state.voice_config.diarize.num_speakers;
+    let cluster_threshold = state.voice_config.diarize.cluster_threshold;
+
+    // Decode + transcribe + optionally diarize (all CPU-bound).
     let utterances = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ApiUtterance>> {
         let samples = wav_to_pcm(&bytes)?;
-        let req = TranscribeRequest::from_pcm(samples, 16_000);
+        let req = TranscribeRequest::from_pcm(
+            if diarize_paths.is_some() {
+                samples.clone()
+            } else {
+                samples.clone()
+            },
+            16_000,
+        );
         let resp = transcriber.transcribe(&req)?;
-        let utts = resp
+        let mut utts: Vec<ApiUtterance> = resp
             .segments
             .into_iter()
             .map(|seg| ApiUtterance {
@@ -85,6 +105,31 @@ pub async fn transcribe(
                 confidence: seg.confidence,
             })
             .collect();
+
+        // Post-hoc diarization — stamp speaker labels by time overlap.
+        if let Some((seg_path, emb_path)) = diarize_paths {
+            if let Ok(mut d) =
+                OfflineDiarizer::new(&seg_path, &emb_path, num_speakers, cluster_threshold)
+            {
+                if let Ok(diarize_segs) = d.process(samples) {
+                    let voice_segs: Vec<VoiceSegment> = utts
+                        .iter()
+                        .map(|u| VoiceSegment {
+                            text: u.raw_text.clone(),
+                            start_ms: u.start_ms,
+                            end_ms: u.end_ms,
+                            speaker: None,
+                            confidence: u.confidence,
+                        })
+                        .collect();
+                    let labeled = merge_with_transcript(&voice_segs, &diarize_segs);
+                    for (u, s) in utts.iter_mut().zip(labeled.iter()) {
+                        u.speaker = s.speaker.clone();
+                    }
+                }
+            }
+        }
+
         Ok(utts)
     })
     .await

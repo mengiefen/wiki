@@ -97,6 +97,9 @@ fn rms_energy(samples: &[f32]) -> f32 {
 
 // ── sherpa-rs Silero VAD wrapper (compiled out during unit tests) ─────────
 
+#[cfg(not(test))]
+use libc;
+
 /// Wraps sherpa-rs `SileroVad` and implements `VadProcessor`.
 #[cfg(not(test))]
 pub struct SherpaVad {
@@ -115,14 +118,16 @@ impl SherpaVad {
             min_silence_duration: 0.5,
             min_speech_duration: 0.1,
             window_size: 512,
-            max_speech_duration: 30.0,
+            max_speech_duration: 60.0,
             sample_rate: sample_rate as u32,
             num_threads: Some(1),
             provider: None,
             debug: false,
         };
 
-        let vad = SileroVad::new(config, 30.0)
+        // Buffer 5 minutes of audio — prevents circular-buffer overflow warnings
+        // from sherpa-onnx when recording long sessions.
+        let vad = SileroVad::new(config, 300.0)
             .map_err(|e| anyhow::anyhow!("failed to create sherpa-rs VAD: {e}"))?;
 
         Ok(Self {
@@ -135,11 +140,38 @@ impl SherpaVad {
 impl VadProcessor for SherpaVad {
     fn process_window(&self, samples: &[f32]) -> VadEvent {
         let mut vad = self.inner.lock().expect("vad lock");
-        vad.accept_waveform(samples.to_vec());
+        // suppress_stderr: sherpa-onnx prints circular-buffer resize warnings
+        // directly to fd 2; suppress them to keep TUI display clean.
+        suppress_stderr_fd2(|| vad.accept_waveform(samples.to_vec()));
         if vad.is_speech() {
             VadEvent::Speech
         } else {
             VadEvent::Silence
         }
+    }
+}
+
+/// Redirect fd 2 → /dev/null for the duration of `f`.
+/// The circular-buffer overflow message from sherpa-onnx's C++ runtime is
+/// harmless (data is preserved via auto-resize) but corrupts TUI output.
+#[cfg(not(test))]
+fn suppress_stderr_fd2<F: FnOnce() -> R, R>(f: F) -> R {
+    unsafe {
+        let null = libc::open(
+            b"/dev/null\0".as_ptr() as *const libc::c_char,
+            libc::O_WRONLY,
+        );
+        if null < 0 {
+            return f();
+        }
+        let saved = libc::dup(2);
+        libc::dup2(null, 2);
+        libc::close(null);
+        let result = f();
+        if saved >= 0 {
+            libc::dup2(saved, 2);
+            libc::close(saved);
+        }
+        result
     }
 }

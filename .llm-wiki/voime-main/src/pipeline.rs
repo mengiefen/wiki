@@ -1,8 +1,10 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 use crate::{
     audio_capture::{AudioSource, CaptureError},
+    offline_diarize::{merge_with_transcript, OfflineDiarizer},
     segment_diarize::SegmentDiarizer,
     transcribe::{TranscribeRequest, Transcriber},
     types::{OutputFormat, VoiceSegment},
@@ -45,8 +47,12 @@ pub struct Pipeline {
     source: Box<dyn AudioSource>,
     vad: Box<dyn VadProcessor>,
     transcriber: Box<dyn Transcriber>,
-    /// Optional per-segment speaker diarizer.
+    /// Optional per-segment speaker diarizer (enrolled-speaker matching).
     diarizer: Option<SegmentDiarizer>,
+    /// Optional offline (batch) diarizer model paths and config.
+    /// When set, per-segment speaker labels are derived from clustering rather
+    /// than single-speaker identity matching.
+    offline_diarize: Option<(PathBuf, PathBuf, i32, f32)>,
 }
 
 impl Pipeline {
@@ -62,12 +68,33 @@ impl Pipeline {
             vad,
             transcriber,
             diarizer: None,
+            offline_diarize: None,
         }
     }
 
-    /// Attach a `SegmentDiarizer` for per-segment speaker identification.
+    /// Attach a `SegmentDiarizer` for enrolled-speaker identification.
     pub fn with_diarizer(mut self, diarizer: SegmentDiarizer) -> Self {
         self.diarizer = Some(diarizer);
+        self
+    }
+
+    /// Attach offline (batch) diarization model paths for per-segment speaker clustering.
+    ///
+    /// When set, the pipeline runs `OfflineDiarizer` after transcription and stamps
+    /// each `VoiceSegment` with its cluster-derived speaker label.
+    pub fn with_offline_diarizer(
+        mut self,
+        segmentation_model: PathBuf,
+        embedding_model: PathBuf,
+        num_speakers: i32,
+        cluster_threshold: f32,
+    ) -> Self {
+        self.offline_diarize = Some((
+            segmentation_model,
+            embedding_model,
+            num_speakers,
+            cluster_threshold,
+        ));
         self
     }
 
@@ -141,9 +168,16 @@ impl Pipeline {
 
         let duration_ms = (samples_to_transcribe.len() as u64 * 1000) / sample_rate as u64;
 
-        // Identify speaker from the full utterance buffer.
+        // Enrolled-speaker identification from the full utterance buffer.
         let speaker: Option<String> = if let Some(d) = self.diarizer.as_mut() {
             d.identify(&samples_to_transcribe, sample_rate)
+        } else {
+            None
+        };
+
+        // Clone samples for offline diarization before they are consumed by from_pcm.
+        let diarize_samples = if self.offline_diarize.is_some() {
+            Some(samples_to_transcribe.clone())
         } else {
             None
         };
@@ -151,7 +185,8 @@ impl Pipeline {
         let req = TranscribeRequest::from_pcm(samples_to_transcribe, sample_rate);
         let resp = self.transcriber.transcribe(&req)?;
 
-        let segments: Vec<VoiceSegment> = resp
+        // Build segments; apply per-segment offline diarization if available.
+        let raw_segs: Vec<VoiceSegment> = resp
             .segments
             .iter()
             .map(|s| VoiceSegment {
@@ -162,6 +197,24 @@ impl Pipeline {
                 confidence: s.confidence,
             })
             .collect();
+
+        let segments = if let (Some((seg_path, emb_path, num_spk, threshold)), Some(samples)) =
+            (self.offline_diarize.as_ref(), diarize_samples)
+        {
+            match OfflineDiarizer::new(seg_path, emb_path, *num_spk, *threshold)
+                .and_then(|mut d| d.process(samples))
+            {
+                Ok(diarize_segs) => merge_with_transcript(&raw_segs, &diarize_segs),
+                Err(e) => {
+                    eprintln!(
+                        "[voime] offline diarization failed: {e} — using enrolled-speaker fallback"
+                    );
+                    raw_segs
+                }
+            }
+        } else {
+            raw_segs
+        };
 
         let transcript = resp.full_text();
 

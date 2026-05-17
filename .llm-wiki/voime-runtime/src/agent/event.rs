@@ -4,7 +4,12 @@ pub enum AgentEvent {
     /// The model is about to call a tool.
     ToolCall { name: String, args_preview: String },
     /// A tool returned a result.
-    ToolResult { name: String, result_preview: String },
+    ToolResult {
+        name: String,
+        result_preview: String,
+    },
+    /// A text token streamed from the LLM.
+    LlmToken(String),
 }
 
 impl AgentEvent {

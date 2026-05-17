@@ -110,12 +110,19 @@ Models are downloaded automatically on first use to `~/.local/share/cdd-desk/voi
 
 ## Speaker diarization
 
-Diarization uses lightweight RMS/ZCR/spectral features with cosine similarity — fully offline, no neural speaker embedding model required.
+Diarization uses **neural speaker embeddings** (NeMo SpeakerNet ONNX via `sherpa-rs`) with cosine
+similarity matching — fully offline, no cloud required. Two modes:
+
+- **Real-time** (stream/TUI): each VAD segment → embedding → identify against enrolled profiles.
+- **Batch** (meeting mode / `POST /diarize`): pyannote segmentation + eres2net embeddings + clustering.
+
+Models are downloaded automatically by `voime download-models`.  
+See [`docs/DIARIZATION.md`](docs/DIARIZATION.md) for full technical details.
 
 ### Enroll a speaker
 
 ```bash
-cdd-voice --enroll Alice
+voime --enroll Alice
 # Records 10 seconds → saves profile to ~/.config/cdd-desk/speakers/
 ```
 
@@ -124,8 +131,8 @@ Enroll multiple speakers separately. Each enrollment generates a UUID profile on
 ### List enrolled speakers
 
 ```bash
-cdd-voice --speakers
-cdd-voice --speakers --json     # JSON array of profiles
+voime --speakers
+voime --speakers --json     # JSON array of profiles
 ```
 
 ### How it works at runtime
@@ -138,6 +145,15 @@ The matched speaker name appears in the output:
 - JSON: `"speaker": "Alice"` on the top-level object and all segments
 
 If the best cosine similarity is below the threshold (default `0.72`), speaker stays `null`.
+
+### Auto-enroll unknown voices
+
+```bash
+voime --auto-enroll --mode stream
+```
+
+Registers each new voice as `auto_000`, `auto_001`, … automatically.
+Works with an empty speaker store — no pre-enrollment required.
 
 ---
 
